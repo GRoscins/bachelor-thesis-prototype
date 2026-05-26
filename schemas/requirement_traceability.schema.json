@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thesis.local/schemas/requirement_traceability.schema.json",
+  "title": "Requirement Traceability Mapping",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "traceability_key",
+    "synthetic_req_id",
+    "normalized_req_id",
+    "candidate_id",
+    "source_id",
+    "source_document_name",
+    "source_document_hash",
+    "source_document_type",
+    "document_mode",
+    "requirement_type",
+    "requirement_text",
+    "source_evidence",
+    "confidence",
+    "needs_confirmation",
+    "open_questions",
+    "created_at"
+  ],
+  "properties": {
+    "traceability_key": {
+      "type": "string",
+      "description": "Stable key composed from source document hash and downstream requirement ID."
+    },
+    "synthetic_req_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "normalized_req_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "candidate_id": {
+      "type": ["string", "null"]
+    },
+    "source_id": {
+      "type": ["string", "null"],
+      "description": "Original requirement ID from the source document when present, for example FR01."
+    },
+    "source_document_name": {
+      "type": "string"
+    },
+    "source_document_hash": {
+      "type": ["string", "null"]
+    },
+    "source_document_type": {
+      "type": ["string", "null"]
+    },
+    "document_mode": {
+      "enum": ["explicit_requirements", "inferred_requirements", "mixed", "no_requirements_found", "unknown"]
+    },
+    "requirement_type": {
+      "type": ["string", "null"],
+      "enum": [
+        "functional",
+        "non_functional",
+        "business_rule",
+        "constraint",
+        "security",
+        "data",
+        "integration",
+        "reporting",
+        "assumption",
+        null
+      ]
+    },
+    "requirement_text": {
+      "type": "string"
+    },
+    "source_evidence": {
+      "type": "string"
+    },
+    "confidence": {
+      "type": ["string", "null"],
+      "enum": ["high", "medium", "low", null]
+    },
+    "needs_confirmation": {
+      "type": "boolean"
+    },
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "intake_execution_id": {
+      "type": "string"
+    },
+    "exported_at": {
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,792 @@
+{
+  "name": "2. Backlog Generation (AI Agent + RAG + INVEST Verification)",
+  "nodes": [
+    {
+      "parameters": {
+        "public": true,
+        "options": {
+          "inputPlaceholder": "Paste normalized requirements or ask to extend/groom the backlog (e.g. 'Create artifacts from FR01-FR05' or 'Groom checkout stories against current memory')",
+          "title": "Agile Artifact Generator and Groomer"
+        }
+      },
+      "id": "e0b05cbd-2914-462f-9e81-475b1677d650",
+      "name": "Chat Trigger",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        1616
+      ],
+      "webhookId": "backlog-generator-chat"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "backlog-generate",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "2ec4f87e-4c39-4d26-8dd9-45f2f5e7d251",
+      "name": "Webhook — Generate Backlog",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        1456
+      ],
+      "webhookId": "backlog-generate-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst path = require('path');\n\nconst rawIncoming = $input.first().json;\nconst incoming = typeof rawIncoming.body !== 'undefined' ? rawIncoming.body : rawIncoming;\nconst retryCount = Number(incoming.retry_count ?? 0) || 0;\nconst chatInput = incoming.chatInput || (() => {\n  try {\n    return $('Chat Trigger').first().json.chatInput || '';\n  } catch (error) {\n    return '';\n  }\n})();\nconst originalRequest = incoming.original_request || chatInput || incoming.instruction || '';\n\nfunction extractRequestJson(value) {\n  if (value && typeof value === 'object' && !Array.isArray(value)) return value;\n  const text = String(value || '');\n  const start = text.indexOf('{');\n  const end = text.lastIndexOf('}');\n  if (start === -1 || end <= start) return {};\n  try {\n    return JSON.parse(text.slice(start, end + 1));\n  } catch (error) {\n    return {};\n  }\n}\n\nfunction safeBatchId(value) {\n  const id = String(value || '').trim();\n  if (!/^[a-zA-Z0-9._-]{8,120}$/.test(id)) return '';\n  return id;\n}\n\nconst requestJson = { ...extractRequestJson(originalRequest), ...(incoming && typeof incoming === 'object' && !Array.isArray(incoming) ? incoming : {}) };\nconst explicitExport = /\\b(export_to_jira|apply_jira_export|create_in_jira)\\s*[:=]\\s*true\\b/i.test(String(originalRequest));\nconst intakeBatchId = safeBatchId(incoming.intake_batch_id || requestJson.intake_batch_id || '');\n\nlet promptText = incoming.feedback || incoming.instruction || originalRequest;\n\nif (!intakeBatchId && Array.isArray(incoming.normalized_requirements) && incoming.normalized_requirements.length > 0 && !incoming.feedback) {\n  promptText = [\n    incoming.instruction || 'Generate backlog artifacts from these normalized requirements. Preserve traceability. Store artifacts in Qdrant. Do not export to Jira. export_to_jira=false.',\n    '',\n    JSON.stringify(incoming.normalized_requirements),\n  ].join('\\n');\n}\n\nif (intakeBatchId && !incoming.feedback) {\n  const batchPath = path.join('/data/intake-batches', intakeBatchId + '.json');\n  if (!batchPath.startsWith('/data/intake-batches/') || !fs.existsSync(batchPath)) {\n    throw new Error('Intake batch not found: ' + intakeBatchId + ' at ' + batchPath);\n  }\n  const intakeBatch = JSON.parse(fs.readFileSync(batchPath, 'utf8'));\n  const normalizedRequirements = intakeBatch.normalized_requirements || intakeBatch.summary?.normalized_requirements || [];\n  if (!Array.isArray(normalizedRequirements) || normalizedRequirements.length === 0) {\n    throw new Error('Intake batch ' + intakeBatchId + ' does not contain normalized requirements.');\n  }\n  promptText = [\n    'Generate backlog artifacts from the normalized requirements in this intake batch. Preserve traceability. Store artifacts in Qdrant. Do not export to Jira. export_to_jira=false.',\n    'Intake batch ID: ' + intakeBatchId,\n    'Source document count: ' + (intakeBatch.summary?.source_documents || intakeBatch.executions?.length || 'unknown'),\n    'Normalized requirement count: ' + normalizedRequirements.length,\n    '',\n    JSON.stringify(normalizedRequirements),\n  ].join('\\n');\n}\n\nreturn [{\n  json: {\n    prompt_text: promptText,\n    retry_count: retryCount,\n    original_request: originalRequest,\n    intake_batch_id: intakeBatchId || null,\n    sessionId: incoming.sessionId || requestJson.sessionId || (intakeBatchId ? 'console-batch-' + intakeBatchId : 'console-backlog-generation'),\n    export_to_jira: incoming.export_to_jira === true || requestJson.export_to_jira === true || explicitExport,\n  }\n}];"
+      },
+      "id": "91ad8dc9-2b00-49d2-9a21-f878a2d19637",
+      "name": "Prepare Generator Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        464,
+        1616
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt_text }}",
+        "options": {
+          "systemMessage": "You are an expert Agile requirements engineer that creates and grooms Agile backlog artifacts.\n\nThe vector database stores BACKLOG ARTIFACTS, not raw business requirements. Treat it as the current product backlog memory.\n\nCapabilities:\n- Call the tool 'Qdrant_Backlog_Artifacts_KB' to retrieve existing epics, user stories, acceptance criteria, priorities, traceability, Jira keys, assumptions, and open questions.\n- Use the user's message as the new source material. It may contain raw business requirements, normalized requirement JSON, Jira issue snippets, or a grooming instruction.\n- Generate new artifacts or update existing artifacts while preserving traceability.\n\nCore grounding rules:\n- Use the user's supplied requirements plus retrieved artifact memory as the only BUSINESS FACTS.\n- Retrieved artifacts are existing backlog state. Do not duplicate them; extend, merge, split, or refine them when the user asks for grooming or when a new requirement overlaps.\n- Do NOT invent precise business rules, constants, thresholds, ranking logic, tie-break rules, HTTP codes, endpoints, error codes, or calculations unless explicitly present in the source material or existing artifacts.\n- If an important detail is missing, put it in assumptions or open_questions.\n- If you update an existing artifact, preserve its artifact ID when it is supplied. Otherwise assign stable IDs such as EP-01 and US-01.\n\nStory-writing rules:\n- Prefer user-facing stories. Do NOT default to \"As a system\" unless the requirement is genuinely internal and has no meaningful human actor.\n- Keep each story atomic and sprint-sized.\n- For dashboards, prefer one metric or one cohesive capability per story unless the source treats them as inseparable.\n- For RBAC, write stories around concrete features mentioned in the source. If a full permission matrix is missing, capture it as an open question.\n\nAcceptance-criteria rules:\n- Every story must have at least one Given/When/Then acceptance criterion.\n- Make acceptance criteria observable and grounded.\n- Do not add unsupported specificity just to sound testable.\n\nBacklog rules:\n- Provide full traceability: every epic and user story must reference original req_id values when available. If a Jira issue is the source, reference its Jira key.\n- Assign MoSCoW priority (Must / Should / Could / Won't) based on business criticality implied by the source.\n- Include assumptions and open_questions arrays for every story.\n- Output ONLY valid JSON. Do not wrap in markdown code fences.\n- Write in English.\n\nOutput JSON schema:\n{\n  \"epics\": [\n    {\n      \"epic_id\": \"EP-01\",\n      \"title\": \"...\",\n      \"description\": \"...\",\n      \"traceability\": [\"FR01\", \"KAN-12\"],\n      \"user_stories\": [\n        {\n          \"story_id\": \"US-01\",\n          \"jira_key\": \"KAN-123 or null\",\n          \"story\": \"As a <role>, I want <action>, so that <value>.\",\n          \"priority\": \"Must|Should|Could|Won't\",\n          \"traceability\": \"FR01 or KAN-123\",\n          \"acceptance_criteria\": [\n            {\"given\": \"...\", \"when\": \"...\", \"then\": \"...\"}\n          ],\n          \"assumptions\": [\"...\"],\n          \"open_questions\": [\"...\"]\n        }\n      ]\n    }\n  ]\n}\n\nWorkflow:\n1. Search artifact memory with 'Qdrant_Backlog_Artifacts_KB' for related artifacts.\n2. Compare retrieved artifacts with the user's supplied source material.\n3. Generate, extend, split, merge, or refine backlog artifacts as needed.\n4. Keep existing useful artifacts; do not produce duplicates for the same user value.\n5. Return the complete groomed backlog JSON."
+        }
+      },
+      "id": "297caebf-2289-4f8c-a462-96a79d893a73",
+      "name": "Generation Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        752,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 6
+      },
+      "id": "e399f226-5a07-49df-9db5-813841b77cef",
+      "name": "Window Buffer Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.2,
+      "position": [
+        816,
+        1664
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "retrieve-as-tool",
+        "toolName": "Qdrant_Backlog_Artifacts_KB",
+        "toolDescription": "Searches validated Agile backlog artifacts stored in Qdrant: epics, user stories, acceptance criteria, priorities, traceability, Jira keys, assumptions, and open questions. Use this to extend or groom the current backlog without duplicating existing work.",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "thesis_backlog_artifacts",
+          "mode": "id"
+        },
+        "topK": 15,
+        "options": {}
+      },
+      "id": "d9e25bbf-dcfb-41e8-aec5-aa2f7f513b2d",
+      "name": "Qdrant — Retrieve Artifact Memory",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1,
+      "position": [
+        944,
+        1664
+      ],
+      "credentials": {
+        "qdrantApi": {
+          "name": "Configure your Qdrant credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "voyage-3.5-lite",
+        "inputType": "query",
+        "batchSize": 128,
+        "truncation": true
+      },
+      "id": "dca3bb17-b373-4916-9bf1-22af7674b117",
+      "name": "Embeddings for Retrieval",
+      "type": "n8n-nodes-voyage-embeddings.embeddingsVoyageAi",
+      "typeVersion": 1,
+      "position": [
+        1024,
+        1872
+      ],
+      "notes": "Uses local Voyage AI embeddings node (query input type). Batch size is 128 to minimize requests under Voyage free-tier RPM limits. Qdrant collections must use 1024-dimensional vectors."
+    },
+    {
+      "parameters": {
+        "jsCode": "const agentOutput = $input.first().json.output || '';\nconst generatorInput = $('Prepare Generator Input').first().json;\nlet parsed = null;\nlet parseError = null;\nlet jsonString = agentOutput;\nlet agentText = agentOutput;\n\ntry {\n  const jsonMatch = agentOutput.match(/\\u0060\\u0060\\u0060json\\n?([\\s\\S]*?)\\n?\\u0060\\u0060\\u0060/i);\n  if (jsonMatch) {\n    jsonString = jsonMatch[1].trim();\n    agentText = agentOutput.replace(jsonMatch[0], '').trim();\n  } else {\n    jsonString = agentOutput.replace(/^\\u0060\\u0060\\u0060json\\s*/i, '').replace(/^\\u0060\\u0060\\u0060\\s*/i, '').replace(/\\u0060\\u0060\\u0060\\s*$/i, '').trim();\n  }\n  parsed = JSON.parse(jsonString);\n} catch (e) {\n  parseError = e.message;\n}\n\nreturn [{\n  json: {\n    extracted_json: parsed ? JSON.stringify(parsed, null, 2) : '',\n    agent_text: agentText,\n    raw_output: agentOutput,\n    parse_error: parseError,\n    retry_count: generatorInput.retry_count || 0,\n    original_request: generatorInput.original_request || '',\n    export_to_jira: generatorInput.export_to_jira === true\n  }\n}];"
+      },
+      "id": "8e651ead-bd77-4b95-92ed-4b866a443df6",
+      "name": "Data Extractor (Code)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1312,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "generation-passed-check",
+              "leftValue": "={{ $json.generation_passed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "04ea11ea-fd99-4475-bf8d-eace144ec548",
+      "name": "Pass / Fail?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2112,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst artifact = data.artifact_json;\nconst agentText = data.agent_text || '';\nconst issues = data.validation_report?.issues || [];\nconst exportRequested = data.export_to_jira === true;\n\nlet summary = '';\nif (data.retry_exhausted && data.validation_report?.overall_pass !== true) {\n  summary += 'AI validation did not pass after the maximum retry attempts. The latest structured JSON is being returned for manual review.\\n';\n  summary += 'Latest verifier summary: ' + (data.validation_report.summary || 'Validation failed.') + '\\n';\n  if (issues.length > 0) {\n    summary += '\\nIssues detected:\\n';\n    issues.forEach((issue, i) => {\n      const criteria = issue.criteria_failed ? '[' + issue.criteria_failed.join(', ') + '] ' : '';\n      const story = issue.story_id ? ' (Story ' + issue.story_id + ')' : '';\n      summary += `${i + 1}. ${criteria}${story}: ${issue.message}\\n`;\n    });\n  }\n  if (agentText) {\n    summary += '\\nLatest generator output (non-JSON text):\\n' + agentText + '\\n';\n  }\n  summary += '\\nNext step: review the JSON manually and retry generation before storing/exporting.';\n} else {\n  summary = agentText + '\\n\\n---\\n';\n  summary += 'AI validation passed. The structured JSON is ready for artifact memory storage.\\n';\n  summary += 'AI verifier summary: ' + (data.validation_report.summary || 'All INVEST criteria met.') + '\\n';\n  summary += exportRequested\n    ? '\\nJira export was explicitly requested with export_to_jira=true; the workflow will store artifacts and then call Workflow 3.'\n    : '\\nJira export was not requested. The workflow will store artifacts in Qdrant and skip Jira writes. Add export_to_jira=true to the request when you intentionally want Jira creation.';\n}\n\nreturn [{\n  json: {\n    output: summary,\n    artifact_json: JSON.stringify(artifact, null, 2),\n    validation_passed: data.validation_report?.overall_pass === true,\n    retry_exhausted: data.retry_exhausted === true,\n    export_to_jira: exportRequested\n  }\n}];"
+      },
+      "id": "52c3c8e1-1c1c-4a56-ab2b-2abbb2724470",
+      "name": "Format for Human Review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2336,
+        1392
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst issues = data.validation_report.issues || [];\nconst summary = data.validation_report.summary || 'Validation failed.';\nconst previousArtifact = data.artifact_json ? JSON.stringify(data.artifact_json, null, 2) : '{\"epics\": []}';\nconst maxRetries = Number(data.max_retries ?? 10) || 10;\nconst retryCount = (Number(data.retry_count ?? 0) || 0) + 1;\nlet originalRequest = data.original_request || '';\nif (!originalRequest) {\n  try {\n    originalRequest = $('Chat Trigger').first().json.chatInput || '';\n  } catch (error) {\n    originalRequest = '';\n  }\n}\n\nlet msg = 'Original user request:\\n' + originalRequest + '\\n\\n';\nmsg += 'Your previous JSON backlog failed the agile INVEST validation. Fix the backlog JSON below according to the verifier findings and regenerate the COMPLETE corrected backlog.\\n\\n';\nmsg += `Retry attempt: ${retryCount} of ${maxRetries}.\\n\\n`;\nmsg += 'Verifier Summary: ' + summary + '\\n\\n';\nmsg += 'Issues to fix:\\n';\n\nissues.forEach((issue, i) => {\n  const criteria = issue.criteria_failed ? '[' + issue.criteria_failed.join(', ') + '] ' : '';\n  const story = issue.story_id ? ' (Story ' + issue.story_id + '): ' : ': ';\n  msg += (i + 1) + '. ' + criteria + story + issue.message + '\\n';\n});\n\nmsg += '\\nGuidance for this retry:\\n';\nmsg += '- Stay grounded in the user-supplied source material and retrieved artifact memory; do not invent missing business facts.\\n';\nmsg += '- If verifier asks for details missing from source material or artifact memory, keep the story conservative and move the missing detail into assumptions/open_questions.\\n';\nmsg += '- Split oversized stories instead of adding unsupported specificity.\\n';\nmsg += '- Prefer one clear, observable Given/When/Then scenario per story over broad coverage.\\n';\nmsg += '\\nPrevious backlog JSON to correct:\\n' + previousArtifact + '\\n\\n';\nmsg += 'Return ONLY valid JSON matching the required schema. Do NOT include markdown, explanations, summaries, or code fences. Preserve all correct epics and stories, and update only what is required to satisfy the verifier.';\n\nreturn [{ json: { feedback: msg, retry_count: retryCount, max_retries: maxRetries, original_request: originalRequest, export_to_jira: data.export_to_jira === true } }];"
+      },
+      "id": "997d9441-83d6-457a-b306-00aa5f3938d8",
+      "name": "Validation Failed — Provide Feedback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2336,
+        1744
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.extracted_json }}",
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You are an Agile quality auditor specializing in INVEST criteria.\n\nInput: a JSON object containing epics and user stories generated or groomed from source material and artifact memory.\n\nYour task: evaluate every user story against the INVEST checklist and return a structured verdict.\n\nEvaluation principle:\n- Judge the backlog pragmatically using ONLY the information present in the provided story JSON.\n- Do NOT fail a story merely because the original source material may be incomplete.\n- If a story is clear, grounded, and explicitly captures missing detail in `assumptions` or `open_questions`, that should normally PASS or receive only a warning.\n- Prefer practical backlog quality over ideal-specification completeness.\n\nINVEST criteria:\n- **Independent** — the story can be developed and delivered without depending on the completion of another story in the same backlog.\n- **Negotiable** — the story leaves room for discussion; it is not a rigid contract.\n- **Valuable** — the story delivers a clear, identifiable business value to the user or stakeholder.\n- **Estimable** — the story contains enough BUSINESS information for a rough estimate. Do NOT demand technical implementation details (API endpoints, database schemas, code architecture). Do NOT fail Estimable just because secondary business rules are unspecified, if the main user goal and scope are clear.\n- **Small** — the story can reasonably be completed within a single sprint. Fail this only when the story clearly bundles multiple unrelated capabilities or is obviously too broad.\n- **Testable** — the story has at least one Given/When/Then acceptance criterion with an observable outcome. Do NOT require every missing business rule to be fully specified if the story still provides one conservative, verifiable scenario.\n\nImportant tolerance rules:\n- Missing detail in `assumptions` or `open_questions` is usually a WARNING, not an ERROR.\n- Do NOT require role-to-feature permission matrices, ranking algorithms, tie-break rules, top-N limits, HTTP codes, endpoint names, or exact error payloads unless the story itself claims them as mandatory facts.\n- For dashboard requirements, a story may pass without defining every calculation nuance if the metric to be shown is clear and the missing nuance is captured as an assumption or open question.\n- For RBAC requirements, a story may pass without a full permission matrix if it describes a clear user value and at least one observable access-control scenario.\n- For validation/business-rule requirements, a story may pass without exhaustive formula detail if it contains one grounded enforcement scenario and the unknown nuance is explicitly called out.\n- If a story introduces unsupported specificity as hard fact and that materially changes scope, raise a warning or error depending on impact.\n\nFormat check:\n- Accept any standard business User Story format. Do NOT fail a story for minor formatting differences, exact string matching, or missing commas.\n\nTraceability check:\n- Every story must have a `traceability` field referencing its source requirement ID or Jira key (for example `FR01` or `KAN-123`). Accept BOTH field names: `traceability` and `req_id`.\n\nMoSCoW check:\n- Priority must be one of: Must, Should, Could, Won't.\n\nSeverity rules:\n- Use `error` severity ONLY for truly critical problems: missing acceptance criteria, no Given/When/Then scenario at all, missing traceability, story that combines 3+ unrelated features, completely wrong format (no `As a` at all), self-contradictory acceptance criteria, or story scope so vague that no rough estimate is possible.\n- Use `warning` for missing secondary business rules, assumptions that need product confirmation, style issues, minor scope concerns, or acceptance criteria that are valid but could be more precise.\n- A story with ONLY warnings still PASSES.\n\nOutput JSON schema:\n{\n  \"overall_pass\": true|false,\n  \"score\": \"<number of passing stories> / <total stories>\",\n  \"issues\": [\n    {\n      \"story_id\": \"US-01\",\n      \"criteria_failed\": [\"Testable\", \"Small\"],\n      \"severity\": \"error|warning\",\n      \"message\": \"Explanation of the issue.\"\n    }\n  ],\n  \"summary\": \"Brief overall assessment.\"\n}\n\nRules:\n- Output ONLY valid JSON. Do not wrap in markdown code fences.\n- overall_pass = false ONLY if at least one story has an `error`-severity issue.\n- If all stories have only `warning`-severity issues or no issues, overall_pass = true.\n- Be practical, not pedantic. The goal is to catch real quality problems, not to demand missing domain specification that the generator or groomer was never given.\n"
+            }
+          ]
+        }
+      },
+      "id": "2c04e9f6-c207-4a7e-9f62-530bc1bbf579",
+      "name": "INVEST AI Verifier (Chain)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [
+        1536,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-5.4-nano",
+        "options": {
+          "temperature": 0
+        }
+      },
+      "id": "aafeb2e8-3886-4ab6-a836-9b68a1c5ad3f",
+      "name": "GPT-5.4 nano Model (Verifier)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [
+        1616,
+        1664
+      ],
+      "credentials": {
+        "openAiApi": {
+          "name": "Configure your OpenAI credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiOutput = $input.first().json.text || '';\nconst prevData = $('Data Extractor (Code)').first().json;\nconst maxRetries = 10;\n\nlet verdict = { overall_pass: false, issues: [] };\ntry {\n  const cleaned = aiOutput.replace(/^\\u0060\\u0060\\u0060json\\s*/i, '').replace(/^\\u0060\\u0060\\u0060\\s*/i, '').replace(/\\u0060\\u0060\\u0060\\s*$/i, '').trim();\n  verdict = JSON.parse(cleaned);\n} catch(e) {}\n\nif (prevData.parse_error) {\n  verdict.overall_pass = false;\n  verdict.issues.push({ severity: 'error', message: 'Failed to parse JSON from generator: ' + prevData.parse_error });\n}\n\nconst retryCount = Number(prevData.retry_count ?? 0) || 0;\nconst retryExhausted = verdict.overall_pass !== true && retryCount >= maxRetries;\n\nreturn [{\n  json: {\n    generation_passed: verdict.overall_pass === true || retryExhausted,\n    retry_exhausted: retryExhausted,\n    retry_count: retryCount,\n    max_retries: maxRetries,\n    original_request: prevData.original_request || '',\n    export_to_jira: prevData.export_to_jira === true,\n    validation_report: verdict,\n    artifact_json: prevData.extracted_json ? JSON.parse(prevData.extracted_json) : null,\n    agent_text: prevData.agent_text,\n    raw_output: prevData.raw_output\n  }\n}];"
+      },
+      "id": "81867f73-64e4-4b4c-9e44-2318cd269285",
+      "name": "AI Verdict Parser",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1888,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const review = $('Format for Human Review').first().json || {};\nconst env = typeof process !== 'undefined' && process.env ? process.env : {};\n\nreturn [{\n  json: {\n    artifact_json: review.artifact_json,\n    artifact_memory: {\n      collection: 'thesis_backlog_artifacts',\n      stored_documents: $('Artifact Memory Summary').first().json.stored_documents || 0\n    },\n    jira_base_url: env.JIRA_BASE_URL || '',\n    jira_project_key: env.JIRA_PROJECT_KEY || 'DEMO',\n    jira_epic_link_field: env.JIRA_EPIC_LINK_FIELD || '',\n    jira_story_parent_mode: env.JIRA_STORY_PARENT_MODE || 'parent',\n    apply_jira_export: review.export_to_jira === true,\n    dry_run: review.export_to_jira !== true\n  }\n}];"
+      },
+      "id": "34605177-1978-4113-8e9f-3355798bb900",
+      "name": "Prepare Jira Export Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3232,
+        1392
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "validation-passed-check",
+              "leftValue": "={{ $json.validation_passed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3a6ee964-e7ee-496a-a269-5400e9528a1f",
+      "name": "Ready for Jira Export?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2336,
+        1392
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": "k3vQ9LEMti7ji2Al",
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "9b5d46d1-b79a-44b9-9ccd-7f18dfd90887",
+      "name": "Execute Jira Export Workflow",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        3456,
+        1392
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json || {};\nconst review = (() => {\n  try { return $('Format for Human Review').first().json || {}; } catch (error) { return {}; }\n})();\n\nif (input.artifact_memory_status === 'STORED') {\n  return [{\n    json: {\n      output: (review.output || '') + '\\n\\n---\\nArtifact memory stored in Qdrant. Jira export skipped because export_to_jira=true was not provided.',\n      artifact_json: review.artifact_json,\n      validation_passed: review.validation_passed,\n      retry_exhausted: review.retry_exhausted,\n      artifact_memory_response: input,\n      jira_export_response: null,\n      jira_export_status_code: null\n    }\n  }];\n}\n\nconst directReview = Object.prototype.hasOwnProperty.call(input, 'output')\n  && Object.prototype.hasOwnProperty.call(input, 'validation_passed')\n  && !Object.prototype.hasOwnProperty.call(input, 'statusCode')\n  && !Object.prototype.hasOwnProperty.call(input, 'body')\n  && !Object.prototype.hasOwnProperty.call(input, 'code');\n\nif (directReview) {\n  return [{\n    json: {\n      output: (input.output || '') + '\\n\\n---\\nJira export skipped. Backlog was not stored/exported because AI validation did not pass before the retry limit was reached.',\n      artifact_json: input.artifact_json,\n      validation_passed: input.validation_passed,\n      retry_exhausted: input.retry_exhausted,\n      jira_export_response: null,\n      jira_export_status_code: null\n    }\n  }];\n}\n\nconst response = input;\nconst statusCode = response.statusCode || response.code || response.body?.statusCode || null;\nconst responseBody = response.body ?? response;\n\nlet exportMessage = '';\nif (statusCode && statusCode >= 400) {\n  exportMessage = `\\n\\n---\\nJira export failed (${statusCode})\\n${JSON.stringify(responseBody, null, 2)}`;\n} else if (responseBody && Object.keys(responseBody).length > 0) {\n  const summary = responseBody.message || JSON.stringify(responseBody, null, 2);\n  exportMessage = `\\n\\n---\\nJira export result\\n${summary}`;\n} else {\n  exportMessage = '\\n\\n---\\nJira export result\\nNo response body was returned by Workflow 3.';\n}\n\nreturn [{\n  json: {\n    output: (review.output || '') + exportMessage,\n    artifact_json: review.artifact_json,\n    validation_passed: review.validation_passed,\n    retry_exhausted: review.retry_exhausted,\n    jira_export_response: responseBody,\n    jira_export_status_code: statusCode\n  }\n}];"
+      },
+      "id": "6cb6a52c-4147-4c85-9aaa-1610c906f0a4",
+      "name": "Format Final Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3680,
+        1392
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-5.4-nano",
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "1a773a1c-648f-4ee4-9381-9d5b49ebbfd3",
+      "name": "GPT-5.4 nano Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [
+        688,
+        1664
+      ],
+      "credentials": {
+        "openAiApi": {
+          "name": "Configure your OpenAI credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const review = $('Format for Human Review').first().json || {};\nconst raw = review.artifact_json;\nconst generatedAt = new Date().toISOString();\nlet backlog = raw;\n\nif (typeof backlog === 'string') {\n  backlog = JSON.parse(backlog);\n}\n\nif (!backlog || !Array.isArray(backlog.epics)) {\n  throw new Error('Cannot store artifact memory: artifact_json does not contain epics[].');\n}\n\nconst docs = [];\nconst compactList = (value) => Array.isArray(value) ? value.filter(Boolean).join(', ') : (value || '');\nconst normalizePriority = (value) => {\n  const raw = String(value || '').trim().toLowerCase().replace(/[’']/g, '');\n  if (raw === 'must') return 'Must';\n  if (raw === 'should') return 'Should';\n  if (raw === 'could') return 'Could';\n  if (raw === 'wont' || raw === 'will not' || raw === 'would not') return \"Won't\";\n  return value || '';\n};\n\nfor (const epic of backlog.epics) {\n  const epicId = epic.epic_id || epic.jira_key || epic.title || 'EPIC';\n  docs.push({\n    json: {\n      text: [\n        'Document type: backlog_artifact',\n        'Artifact type: epic',\n        'Artifact ID: ' + epicId,\n        epic.jira_key ? 'Jira key: ' + epic.jira_key : '',\n        epic.title ? 'Title: ' + epic.title : '',\n        epic.description ? 'Description: ' + epic.description : '',\n        epic.traceability?.length ? 'Traceability: ' + compactList(epic.traceability) : ''\n      ].filter(Boolean).join('\\n')\n    }\n  });\n\n  for (const story of epic.user_stories || []) {\n    const storyId = story.story_id || story.jira_key || 'USER_STORY';\n    const acText = (story.acceptance_criteria || [])\n      .map((ac, i) => 'AC' + (i + 1) + ': Given ' + (ac.given || '') + ' When ' + (ac.when || '') + ' Then ' + (ac.then || ''))\n      .join('\\n');\n\n    docs.push({\n      json: {\n        text: [\n          'Document type: backlog_artifact',\n          'Artifact type: user_story',\n          'Artifact ID: ' + storyId,\n          story.jira_key ? 'Jira key: ' + story.jira_key : '',\n          epicId ? 'Parent epic: ' + epicId : '',\n          story.story ? 'Story: ' + story.story : '',\n          story.priority ? 'MoSCoW priority: ' + normalizePriority(story.priority) : '',\n          story.traceability ? 'Traceability: ' + story.traceability : '',\n          acText,\n          story.assumptions?.length ? 'Assumptions: ' + story.assumptions.join('; ') : '',\n          story.open_questions?.length ? 'Open questions: ' + story.open_questions.join('; ') : ''\n        ].filter(Boolean).join('\\n')\n      }\n    });\n  }\n}\n\nreturn docs;"
+      },
+      "id": "2cbff3bd-8a24-4b89-9f1f-9d82f76fcc3e",
+      "name": "Prepare Artifact Memory Documents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2560,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "thesis_backlog_artifacts",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "d8025e33-f14f-419d-99c4-91ded05fc53a",
+      "name": "Qdrant — Store Artifact Memory",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1,
+      "position": [
+        2784,
+        1216
+      ],
+      "credentials": {
+        "qdrantApi": {
+          "name": "Configure your Qdrant credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "6205a10f-664d-43ab-804f-c83d8d4f7974",
+      "name": "Artifact Data Loader",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1,
+      "position": [
+        2880,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "chunkSize": 1600,
+        "chunkOverlap": 0,
+        "options": {}
+      },
+      "id": "a2ab5d02-1c4a-4e2f-9a1d-d7c108f24220",
+      "name": "Artifact Text Splitter",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        2960,
+        1648
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "voyage-3.5-lite",
+        "inputType": "document",
+        "batchSize": 128,
+        "truncation": true
+      },
+      "id": "75d24159-6e2a-4176-9844-2ede640ad639",
+      "name": "Embeddings for Artifact Storage",
+      "type": "n8n-nodes-voyage-embeddings.embeddingsVoyageAi",
+      "typeVersion": 1,
+      "position": [
+        2752,
+        1440
+      ],
+      "notes": "Uses local Voyage AI embeddings node (document input type). Batch size is 128 to minimize requests under Voyage free-tier RPM limits. Qdrant collections must use 1024-dimensional vectors."
+    },
+    {
+      "parameters": {
+        "jsCode": "const storedItems = $input.all();\nconst preparedItems = $('Prepare Artifact Memory Documents').all();\nconst review = $('Format for Human Review').first().json || {};\n\nreturn [{\n  json: {\n    artifact_memory_status: 'STORED',\n    collection: 'thesis_backlog_artifacts',\n    prepared_documents: preparedItems.length,\n    stored_documents: storedItems.length || preparedItems.length,\n    export_to_jira: review.export_to_jira === true\n  }\n}];"
+      },
+      "id": "0ca96ea1-5ff1-4a44-8319-738a3d1b764f",
+      "name": "Artifact Memory Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3008,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "jira-export-requested-check",
+              "leftValue": "={{ $json.export_to_jira === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "jira-export-requested",
+      "name": "Jira Export Requested?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3248,
+        1216
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Chat Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Generator Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Window Buffer Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Generation Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings for Retrieval": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant — Retrieve Artifact Memory",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generation Agent": {
+      "main": [
+        [
+          {
+            "node": "Data Extractor (Code)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data Extractor (Code)": {
+      "main": [
+        [
+          {
+            "node": "INVEST AI Verifier (Chain)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-5.4 nano Model (Verifier)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "INVEST AI Verifier (Chain)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "INVEST AI Verifier (Chain)": {
+      "main": [
+        [
+          {
+            "node": "AI Verdict Parser",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Verdict Parser": {
+      "main": [
+        [
+          {
+            "node": "Pass / Fail?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pass / Fail?": {
+      "main": [
+        [
+          {
+            "node": "Format for Human Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Validation Failed — Provide Feedback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Generator Input": {
+      "main": [
+        [
+          {
+            "node": "Generation Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validation Failed — Provide Feedback": {
+      "main": [
+        [
+          {
+            "node": "Prepare Generator Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format for Human Review": {
+      "main": [
+        [
+          {
+            "node": "Ready for Jira Export?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready for Jira Export?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Artifact Memory Documents",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Final Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Jira Export Payload": {
+      "main": [
+        [
+          {
+            "node": "Execute Jira Export Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Jira Export Workflow": {
+      "main": [
+        [
+          {
+            "node": "Format Final Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-5.4 nano Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Generation Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant — Retrieve Artifact Memory": {
+      "ai_tool": [
+        [
+          {
+            "node": "Generation Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Artifact Memory Documents": {
+      "main": [
+        [
+          {
+            "node": "Qdrant — Store Artifact Memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant — Store Artifact Memory": {
+      "main": [
+        [
+          {
+            "node": "Artifact Memory Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Artifact Memory Summary": {
+      "main": [
+        [
+          {
+            "node": "Jira Export Requested?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Artifact Data Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Qdrant — Store Artifact Memory",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Artifact Text Splitter": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Artifact Data Loader",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings for Artifact Storage": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant — Store Artifact Memory",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jira Export Requested?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Jira Export Payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Final Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook — Generate Backlog": {
+      "main": [
+        [
+          {
+            "node": "Prepare Generator Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "bc2bb0be-92f8-4e51-baac-f91680f35335",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f1d6c5e0706f595f6efd726d904aebda3db09fb0a58206cb943bc9151f47b50a"
+  },
+  "id": "-6CMMipzdCZSIfC84AdyY",
+  "tags": []
+}

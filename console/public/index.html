@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Backlog Grooming Console</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">AI Backlog Prototype</p>
+        <h1>Backlog Grooming Console</h1>
+      </div>
+      <div class="top-actions">
+        <button class="secondary danger-button" id="resetDemoBtn" type="button">Reset test state</button>
+        <div class="status-strip" id="healthStatus">
+          <span class="dot"></span>
+          <span>Checking services...</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="rail" aria-label="Workflow steps">
+        <button class="step active" data-tab="intake">1. Intake</button>
+        <button class="step" data-tab="requirements">2. Requirements</button>
+        <button class="step" data-tab="backlog">3. Backlog</button>
+        <button class="step" data-tab="quality">4. Quality</button>
+        <button class="step" data-tab="jira">5. Jira</button>
+        <button class="step" data-tab="grooming">6. Grooming</button>
+        <button class="step" data-tab="traceability">7. Traceability</button>
+      </aside>
+
+      <section class="panel active" id="tab-intake">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Source Document</p>
+            <h2>Upload source documents</h2>
+          </div>
+          <span class="badge safe">Jira mode is selected before export</span>
+        </div>
+
+        <div class="upload-band">
+          <div class="upload-copy">
+            <h3>The document can be messy</h3>
+            <p>Project charter, meeting notes, stakeholder email, interview notes, or rough product notes. The console will show candidates, evidence, and confidence before backlog generation.</p>
+          </div>
+          <img class="context-image" alt="Product notes on a desk" src="https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=640&q=80" />
+        </div>
+
+        <form id="uploadForm" class="control-surface">
+          <label class="file-picker">
+            <span>Choose .md or .txt</span>
+            <input id="sourceFile" name="field-0" type="file" accept=".md,.txt,text/markdown,text/plain" multiple required />
+          </label>
+          <button type="submit" class="primary">Run intake</button>
+        </form>
+
+        <div class="progress-list" id="progressList">
+          <div class="progress-item muted">Waiting for documents.</div>
+        </div>
+
+        <div class="summary-grid" id="intakeSummary"></div>
+      </section>
+
+      <section class="panel" id="tab-requirements">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Review Layer</p>
+            <h2>Requirement candidates</h2>
+          </div>
+          <button class="secondary" id="exportTraceabilityBtn" disabled>Export JSONL</button>
+        </div>
+        <div class="filters">
+          <button class="chip active" data-filter="all">All</button>
+          <button class="chip" data-filter="needs_confirmation">Needs confirmation</button>
+          <button class="chip" data-filter="low">Low confidence</button>
+          <button class="chip" data-filter="security">Security</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Type</th>
+                <th>Requirement</th>
+                <th>Evidence</th>
+                <th>Confidence</th>
+              </tr>
+            </thead>
+            <tbody id="candidateRows">
+              <tr><td colspan="5" class="empty">Requirement candidates will appear here after intake.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-backlog">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Backlog Artifacts</p>
+            <h2>Generate backlog</h2>
+          </div>
+          <button class="primary" id="generateBacklogBtn" disabled>Generate backlog</button>
+        </div>
+        <div id="backlogSummary" class="summary-grid"></div>
+        <div id="backlogTree" class="backlog-tree">
+          <div class="empty">Upload source documents and generate a backlog first.</div>
+        </div>
+        <div class="editor-shell">
+          <div class="editor-head">
+            <div>
+              <p class="eyebrow">Human Edit</p>
+              <h3>Edits before Jira</h3>
+            </div>
+            <button class="secondary" id="validateBacklogEditBtn" disabled>Validate JSON</button>
+          </div>
+          <p class="helper-text">Edit the generated backlog here. Jira export will use this JSON, not the agent's original response.</p>
+          <div class="code-editor-wrap">
+            <pre id="backlogLineNumbers" class="line-numbers" aria-hidden="true">1</pre>
+            <textarea id="backlogJsonEditor" class="json-editor" spellcheck="false" disabled placeholder="Editable artifact_json will appear here after backlog generation."></textarea>
+          </div>
+          <div class="editor-status muted" id="backlogEditStatus">Waiting for generated backlog.</div>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-quality">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Validation</p>
+            <h2>Quality report</h2>
+          </div>
+        </div>
+        <div class="quality-grid" id="qualityGrid">
+          <div class="quality-card muted">INVEST and traceability will appear after backlog generation.</div>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-jira">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Jira Sync</p>
+            <h2>Jira export</h2>
+          </div>
+          <div class="jira-actions">
+            <button class="mode-toggle" id="jiraModeToggle" type="button" aria-pressed="false">Mode: Dry-run</button>
+            <button class="primary" id="jiraExportBtn" disabled>Run Jira export</button>
+          </div>
+        </div>
+        <div class="notice" id="jiraModeNotice">
+          Dry-run mode: Jira issues are not created. Switch to Online mode only when the edited backlog is ready.
+        </div>
+        <pre class="json-box" id="jiraResult">Jira export result will appear here.</pre>
+        <div class="cleanup-shell">
+          <div class="editor-head">
+            <div>
+              <p class="eyebrow">Danger Zone</p>
+              <h3>Delete Jira Epics and Stories</h3>
+            </div>
+            <div class="jira-actions">
+              <button class="secondary" id="previewDeleteJiraBtn" type="button">Preview delete plan</button>
+              <button class="secondary danger-button" id="deleteJiraIssuesBtn" type="button">Delete matching issues</button>
+            </div>
+          </div>
+          <p class="helper-text">Use this only for clean tests. It deletes Jira issues matching the cleanup JQL. Jira deletion is not reversible.</p>
+          <div class="grooming-form">
+            <label>
+              <span>Cleanup Project Key</span>
+              <input id="cleanupProjectKey" type="text" value="DEMO" />
+            </label>
+            <label class="wide">
+              <span>Cleanup JQL</span>
+              <textarea id="cleanupJql" rows="3">project = DEMO AND issuetype in (Story, Epic) ORDER BY issuetype DESC, created DESC</textarea>
+            </label>
+          </div>
+          <pre class="json-box compact" id="cleanupResult">Jira cleanup preview will appear here.</pre>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-grooming">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Backlog Care</p>
+            <h2>Grooming from Jira</h2>
+          </div>
+          <div class="jira-actions">
+            <button class="secondary" id="exportGroomedToJiraBtn" disabled>Export groomed backlog to Jira</button>
+            <button class="secondary" id="previewReplacementBtn" disabled>Preview replacement</button>
+            <button class="secondary danger-button" id="replaceJiraWithGroomedBtn" disabled>Replace Jira with groomed backlog</button>
+            <button class="primary" id="runGroomingBtn">Run grooming</button>
+          </div>
+        </div>
+        <div class="notice">
+          By default Jira is not updated: the workflow pulls issues by JQL, compares them with Qdrant, runs MoSCoW validation, and overwrites artifact memory.
+          Leave JQL empty to use the full unfinished Epic/Story backlog for the selected project.
+        </div>
+        <form class="grooming-form" id="groomingForm">
+          <label>
+            <span>Jira Base URL</span>
+            <input id="groomingJiraBaseUrl" type="url" value="https://your-jira-domain.example.com" required />
+          </label>
+          <label>
+            <span>Project Key</span>
+            <input id="groomingProjectKey" type="text" value="DEMO" required />
+          </label>
+          <label class="wide">
+            <span>JQL</span>
+            <textarea id="groomingJql" rows="4" placeholder="Leave empty to use all project Epics and Stories">project = DEMO AND issuetype in (Epic, Story) AND statusCategory != Done ORDER BY Rank ASC</textarea>
+          </label>
+          <label class="check-row">
+            <input id="groomingApplyUpdates" type="checkbox" />
+            <span>Apply Jira text updates online</span>
+          </label>
+        </form>
+        <pre class="json-box" id="groomingResult">Grooming result will appear here.</pre>
+        <pre class="json-box compact" id="duplicatePlanResult">Duplicate removal plan will appear here after grooming.</pre>
+        <div class="preview-shell">
+          <div class="editor-head">
+            <div>
+              <p class="eyebrow">Replacement Preview</p>
+              <h3>Review before Jira replace</h3>
+            </div>
+          </div>
+          <p class="helper-text">Run preview after grooming. Replace stays disabled until the scope, duplicate plan, open questions, and create/delete actions have been reviewed.</p>
+          <div class="summary-grid" id="replacementPreviewSummary"></div>
+          <div class="table-wrap compact-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Issue</th>
+                  <th>Summary</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody id="replacementActionRows">
+                <tr><td colspan="4" class="empty">Replacement actions will appear after preview.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <pre class="json-box compact" id="replacementPreviewResult">Replacement preview JSON will appear here.</pre>
+        </div>
+      </section>
+
+      <section class="panel" id="tab-traceability">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Evidence Map</p>
+            <h2>Traceability explorer</h2>
+          </div>
+          <button class="secondary" id="refreshTraceabilityBtn">Refresh</button>
+        </div>
+        <div class="search-row">
+          <input id="traceSearch" type="search" placeholder="Search by REQ, FR, document, evidence..." />
+          <button class="secondary" id="traceSearchBtn">Search</button>
+        </div>
+        <div id="traceabilityList" class="trace-list">
+          <div class="empty">Traceability records will appear after intake.</div>
+        </div>
+      </section>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

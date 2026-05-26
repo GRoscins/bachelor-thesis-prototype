@@ -1,0 +1,11 @@
+{
+  "name": "bachelor-thesis-prototype",
+  "version": "1.0.0",
+  "description": "AI-assisted backlog planning prototype for a bachelor thesis.",
+  "private": false,
+  "type": "commonjs",
+  "scripts": {
+    "console": "node console/server.js",
+    "check:console": "node --check console/server.js"
+  }
+}

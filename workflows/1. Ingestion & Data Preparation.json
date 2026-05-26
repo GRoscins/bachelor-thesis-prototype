@@ -1,0 +1,640 @@
+{
+  "name": "1. Requirement Intake & Normalization",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Business Requirements Intake",
+        "formDescription": "Upload a .txt or .md file: project charter, meeting notes, stakeholder email, discovery notes, rough backlog notes, or another product document. The workflow mines requirement candidates, then normalizes them for backlog generation.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Charter File",
+              "fieldType": "file",
+              "acceptFileTypes": ".txt,.md",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d7796fd0-27ea-449f-8064-7ed8a52dd272",
+      "name": "Form Trigger",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        -592,
+        480
+      ],
+      "webhookId": "e1d24680-cd26-4706-963e-c0476ab6ab5b"
+    },
+    {
+      "parameters": {
+        "jsCode": "let documentText = '';\nlet sourceDocumentName = 'uploaded_document';\nconst items = $input.all();\nconst firstItem = items[0];\n\nif (firstItem.binary) {\n  const key = Object.keys(firstItem.binary)[0];\n  if (key) {\n    sourceDocumentName = firstItem.binary[key].fileName || firstItem.binary[key].fileName || key;\n    const buffer = await this.helpers.getBinaryDataBuffer(0, key);\n    documentText = buffer.toString('utf8');\n  }\n} else {\n  const formData = firstItem.json;\n  if (formData['Charter File'] && typeof formData['Charter File'] === 'string') {\n    documentText = formData['Charter File'];\n  }\n}\n\nif (!documentText || typeof documentText !== 'string' || documentText.trim().length === 0) {\n  throw new Error('No valid text content found in the uploaded file.');\n}\n\nconst text = documentText.replace(/\\r\\n/g, '\\n').trim();\nconst stableHash = (value) => {\n  let hash = 2166136261;\n  for (let i = 0; i < value.length; i++) {\n    hash ^= value.charCodeAt(i);\n    hash = Math.imul(hash, 16777619);\n  }\n  return (hash >>> 0).toString(16).padStart(8, '0');\n};\nconst normalizeDash = (value) => String(value || '').replace(/[–—]/g, '-').trim();\nconst lines = text.split('\\n');\nconst explicitRequirements = [];\n\nfor (let i = 0; i < lines.length; i++) {\n  const line = lines[i].trim();\n\n  const headingMatch = line.match(/^#{1,6}\\s*((?:[A-Z]{1,6})\\d{1,4})\\s*[-:—–]?\\s*(.*)$/i);\n  if (headingMatch) {\n    const reqId = headingMatch[1].toUpperCase();\n    const title = normalizeDash(headingMatch[2]);\n    const body = [];\n    let j = i + 1;\n\n    while (j < lines.length && !/^#{1,6}\\s+/.test(lines[j])) {\n      const candidate = lines[j].trim();\n      if (candidate && !/^---+$/.test(candidate)) body.push(candidate);\n      j += 1;\n    }\n\n    if (body.length > 0) {\n      explicitRequirements.push({\n        req_id: reqId,\n        title,\n        text: [reqId + (title ? ' - ' + title : ''), body.join('\\n')].filter(Boolean).join('\\n').trim()\n      });\n    }\n    i = j - 1;\n    continue;\n  }\n\n  const bulletMatch = line.match(/^[-*]\\s*\\*?\\*?((?:[A-Z]{1,6})\\d{1,4})\\*?\\*?\\s*[-:—–]\\s*(.+)$/i);\n  if (bulletMatch) {\n    const reqId = bulletMatch[1].toUpperCase();\n    explicitRequirements.push({\n      req_id: reqId,\n      title: '',\n      text: normalizeDash(reqId + ' - ' + bulletMatch[2])\n    });\n  }\n}\n\nconst uniqueExplicit = [];\nconst seen = new Set();\nfor (const requirement of explicitRequirements) {\n  const key = requirement.req_id + '|' + requirement.text;\n  if (!seen.has(key)) {\n    seen.add(key);\n    uniqueExplicit.push(requirement);\n  }\n}\n\nconst lower = text.toLowerCase();\nconst documentSignals = {\n  has_explicit_requirement_ids: uniqueExplicit.length > 0,\n  looks_like_meeting_notes: /\\b(meeting|attendees|decision|action item|follow[- ]?up|notes)\\b/i.test(text),\n  looks_like_email: /\\b(from:|to:|subject:|hi team|hello|regards|thanks,)\\b/i.test(text),\n  looks_like_interview: /\\b(interview|user said|participant|pain point|quote|observed)\\b/i.test(text),\n  looks_like_backlog_notes: /\\b(mvp|must|should|could|won't|todo|idea|need to|we need|users need)\\b/i.test(text),\n  mentions_security_or_compliance: /\\b(security|privacy|gdpr|pci|compliance|permission|role|access)\\b/i.test(text),\n  mentions_non_functional: /\\b(performance|latency|load|availability|mobile|responsive|accessible|accessibility|usability)\\b/i.test(text)\n};\n\nlet likelyDocumentType = 'general_product_notes';\nif (documentSignals.has_explicit_requirement_ids) likelyDocumentType = 'explicit_requirements_document';\nelse if (documentSignals.looks_like_meeting_notes) likelyDocumentType = 'meeting_notes';\nelse if (documentSignals.looks_like_email) likelyDocumentType = 'stakeholder_email';\nelse if (documentSignals.looks_like_interview) likelyDocumentType = 'user_interview_or_research_notes';\n\nconst chunks = text\n  .split(/\\n\\s*\\n+/)\n  .map((chunk) => chunk.trim())\n  .filter(Boolean)\n  .slice(0, 80);\n\nreturn [{\n  json: {\n    document_text: text,\n    original_text: text,\n    source_document_name: sourceDocumentName,\n    source_document_hash: stableHash(text),\n    document_type_guess: likelyDocumentType,\n    document_signals: documentSignals,\n    explicit_requirements: uniqueExplicit,\n    explicit_requirement_count: uniqueExplicit.length,\n    chunk_count: chunks.length,\n    preview_chunks: chunks.slice(0, 12),\n    metadata: {\n      source: 'uploaded_document',\n      source_document_name: sourceDocumentName,\n      source_document_hash: stableHash(text),\n      document_type: likelyDocumentType,\n      ingested_at: new Date().toISOString()\n    }\n  }\n}];"
+      },
+      "id": "68a93431-607e-41a9-95f1-74997d985109",
+      "name": "Parse Uploaded File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -368,
+        480
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "8db85533-9ee4-4d0b-b2f9-3d75e76e7185",
+      "name": "Merge Inputs",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        -144,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.feedback ? `You are a requirements normalization engine. Return ONLY valid JSON. Do not use markdown or code fences.\n\nYour task is to correct a previously invalid normalization result.\n\nTarget schema for each normalized requirement:\n{\n  \"req_id\": \"FR01\",\n  \"source_requirement\": \"original requirement text\",\n  \"domain\": \"short business domain label\",\n  \"primary_actor\": \"main actor, or null if not stated\",\n  \"user_goal\": \"short business goal, or null if not stated\",\n  \"trigger\": \"event that starts the requirement, or null\",\n  \"success_outcome\": \"expected successful outcome, or null\",\n  \"constraints\": [\"...\"],\n  \"security_note\": \"explicit security/privacy note, or null\",\n  \"open_questions\": [\"...\"]\n}\n\nRules:\n- Output ONLY valid JSON object or array.\n- Preserve the source requirement text in source_requirement.\n- Do NOT invent facts. If information is missing, use null and describe the gap in open_questions.\n- req_id, source_requirement, and domain must be non-empty strings.\n- constraints and open_questions must always be arrays.\n\nRetry instructions and original requirement:\n${$json.feedback}` : `You are a requirements normalization engine. Convert the mined requirement candidate into ONLY valid JSON. Do not use markdown or code fences.\n\nTarget schema for each normalized requirement:\n{\n  \"req_id\": \"FR01\",\n  \"source_requirement\": \"original requirement text\",\n  \"domain\": \"short business domain label\",\n  \"primary_actor\": \"main actor, or null if not stated\",\n  \"user_goal\": \"short business goal, or null if not stated\",\n  \"trigger\": \"event that starts the requirement, or null\",\n  \"success_outcome\": \"expected successful outcome, or null\",\n  \"constraints\": [\"...\"],\n  \"security_note\": \"explicit security/privacy note, or null\",\n  \"open_questions\": [\"...\"]\n}\n\nRules:\n- Output ONLY valid JSON object.\n- Use the Requirement candidate ID or Source ID as req_id. Prefer Source ID when present; otherwise use Requirement candidate ID.\n- Preserve the candidate's requirement_text in source_requirement.\n- Use source_evidence, confidence, and needs_confirmation only to avoid overclaiming; do not add them as unsupported business facts.\n- If confidence is medium/low or needs_confirmation=true, include confirmation gaps in open_questions.\n- Do NOT invent facts. If information is missing, use null and describe the gap in open_questions.\n- req_id, source_requirement, and domain must be non-empty strings.\n- constraints and open_questions must always be arrays.\n\nMined requirement candidate:\n${$json.text}` }}"
+      },
+      "id": "3cc3481e-17cd-4165-a9ef-1d4f90accd22",
+      "name": "Normalizer (LLM Chain)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [
+        80,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const allInputs = $input.all();\nconst mergeInputs = $('Merge Inputs').all();\nconst results = [];\n\nfor (let i = 0; i < allInputs.length; i++) {\n  const item = allInputs[i].json;\n  const mergeItem = mergeInputs[i] ? mergeInputs[i].json : {};\n\n  const rawOutput = item.text || item.response || '';\n  const originalText = item.original_text || mergeItem.original_text || '';\n  const retryCount = item.retry_count || mergeItem.retry_count || 0;\n\n  const issues = [];\n  let parsed = null;\n  let cleaned = String(rawOutput);\n  if (cleaned.indexOf('```') !== -1) {\n    cleaned = cleaned.replace(/```json/gi, '').replace(/```/g, '').trim();\n  }\n\n  try {\n    parsed = JSON.parse(cleaned);\n  } catch (e) {\n    issues.push('JSON parse error: ' + String(e));\n  }\n\n  if (parsed !== null) {\n    const arr = Array.isArray(parsed) ? parsed : [parsed];\n    const requiredStringFields = ['req_id', 'source_requirement', 'domain'];\n    const nullableFields = ['primary_actor', 'user_goal', 'trigger', 'success_outcome', 'security_note'];\n    const requiredArrayFields = ['constraints', 'open_questions'];\n\n    arr.forEach((obj, idx) => {\n      requiredStringFields.forEach(field => {\n        if (!obj[field] || String(obj[field]).trim() === '') issues.push(`Item ${idx}: missing required field \"${field}\"`);\n      });\n      requiredArrayFields.forEach(field => {\n        if (!Array.isArray(obj[field])) issues.push(`Item ${idx}: field \"${field}\" must be an array`);\n      });\n      nullableFields.forEach(field => {\n        if (!Object.prototype.hasOwnProperty.call(obj, field)) issues.push(`Item ${idx}: missing nullable field \"${field}\"`);\n      });\n    });\n  }\n\n  const passed = issues.length === 0 && parsed !== null;\n\n  results.push({\n    json: {\n      validation_passed: passed,\n      parsed_json: parsed,\n      issues,\n      raw_output: rawOutput,\n      original_text: originalText,\n      retry_count: retryCount\n    }\n  });\n}\n\nreturn results;"
+      },
+      "id": "d99216fe-dfa1-4153-9ae8-86d2ac0afc5d",
+      "name": "JSON Validator (Code)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        432,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "eeb91611-151c-4956-b8f1-038562292494",
+              "leftValue": "={{ $json.validation_passed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3197c677-f23a-4d07-b82b-63efdbe50c48",
+      "name": "Pass / Fail?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        656,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const allInputs = $input.all();\nconst results = [];\n\nfor (const input of allInputs) {\n  const data = input.json;\n  const retryCount = (data.retry_count || 0) + 1;\n  if (retryCount > 2) {\n    results.push({ json: { text: data.raw_output, parse_error: true, original_text: data.original_text, raw_output: data.raw_output, issues: data.issues || [], retry_count: retryCount } });\n    continue;\n  }\n  \n  let feedback = 'Your previous output was invalid. Please fix the following issues:\\n';\n  data.issues.forEach((is, i) => feedback += (i+1) + '. ' + is + '\\n');\n  feedback += '\\nOriginal text:\\n' + data.original_text;\n  \n  results.push({ json: { feedback: feedback, original_text: data.original_text, retry_count: retryCount } });\n}\n\nreturn results;\n"
+      },
+      "id": "403ae211-691c-4556-89cf-2512d24a87d9",
+      "name": "Feedback Builder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "5079d967-373f-4a6b-b302-fff0ebe423e8",
+              "leftValue": "={{ $json.parse_error === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a6dae953-bc37-400f-973e-6d32bb0fc0ab",
+      "name": "Retry or Skip?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const allInputs = $input.all();\nconst candidateInputs = $('Prepare Candidate Requirements').all();\nconst results = [];\n\nfor (let inputIndex = 0; inputIndex < allInputs.length; inputIndex++) {\n  const inputItem = allInputs[inputIndex];\n  const candidateInput = candidateInputs[inputIndex] ? candidateInputs[inputIndex].json : {};\n  const parsed = inputItem.json.parsed_json;\n  if (!parsed) continue;\n  const items = Array.isArray(parsed) ? parsed : [parsed];\n\n  for (const item of items) {\n    const candidate = candidateInput.requirement_candidate || null;\n    if (candidate?.synthetic_req_id) {\n      item.req_id = candidate.synthetic_req_id;\n    }\n    const text = [\n      item.req_id ? 'Requirement: ' + item.req_id : '',\n      item.domain ? 'Domain: ' + item.domain : '',\n      item.primary_actor ? 'Actor: ' + item.primary_actor : '',\n      item.user_goal ? 'Goal: ' + item.user_goal : '',\n      item.trigger ? 'Trigger: ' + item.trigger : '',\n      item.success_outcome ? 'Success outcome: ' + item.success_outcome : '',\n      item.constraints && item.constraints.length ? 'Constraints: ' + item.constraints.join('; ') : '',\n      item.security_note ? 'Security note: ' + item.security_note : '',\n      item.open_questions && item.open_questions.length ? 'Open questions: ' + item.open_questions.join('; ') : ''\n    ].filter(Boolean).join('\\n');\n\n    results.push({\n      json: {\n        intake_status: 'READY_FOR_ARTIFACT_GENERATION',\n        text,\n        normalized_requirement: item,\n        requirement_candidate: candidate,\n        document_mode: candidateInput.document_mode,\n        document_type: 'normalized_requirement',\n        note: 'Not stored in Qdrant. Use this normalized JSON as input for Workflow 2; Workflow 2 stores validated backlog artifacts in Qdrant.'\n      }\n    });\n  }\n}\n\nreturn results;"
+      },
+      "id": "60e31bce-c290-47cd-b04b-3c34444eda14",
+      "name": "Prepare Normalized Requirements",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map((input, index) => ({\n  json: {\n    ingestion_status: 'FAILED',\n    failure_index: index,\n    original_text: input.json.original_text || '',\n    raw_output: input.json.raw_output || input.json.text || '',\n    issues: input.json.issues || ['Normalization retries exhausted'],\n    retry_count: input.json.retry_count || 0,\n    parse_error: true\n  }\n}));"
+      },
+      "id": "dc9e3716-f2bd-4b24-a4df-a2f7a7ccf6cf",
+      "name": "Record Failed Requirements",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append"
+      },
+      "id": "2a3df311-b4f4-4ecf-b07a-c7b2ca5778de",
+      "name": "Finalize Ingestion Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1824,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const safeAll = (nodeName) => {\n  try {\n    return $(nodeName).all();\n  } catch (error) {\n    return [];\n  }\n};\n\nconst candidateSummary = (() => {\n  try {\n    return $('Requirement Candidate Validator').first().json || {};\n  } catch (error) {\n    return {};\n  }\n})();\n\nconst candidateItems = safeAll('Prepare Candidate Requirements').map(item => item.json || {});\nconst normalizedItems = safeAll('Prepare Normalized Requirements').map(item => item.json || {});\nconst failedItems = safeAll('Record Failed Requirements').map(item => item.json || {});\nconst failedRequirements = failedItems.length;\nconst normalizedRequirements = normalizedItems.length;\nconst traceabilityMemory = (() => {\n  try {\n    return $('Traceability Memory Summary').first().json || {};\n  } catch (error) {\n    return {};\n  }\n})();\n\nconst traceabilityRecords = normalizedItems\n  .map((item) => {\n    const candidate = item.requirement_candidate || {};\n    const normalized = item.normalized_requirement || {};\n    if (!candidate.synthetic_req_id) return null;\n    return {\n      traceability_key: candidate.traceability_key || ((candidate.source_document_hash || 'unknown') + ':' + candidate.synthetic_req_id),\n      synthetic_req_id: candidate.synthetic_req_id,\n      normalized_req_id: normalized.req_id || candidate.synthetic_req_id,\n      candidate_id: candidate.candidate_id || null,\n      source_id: candidate.source_id || null,\n      source_document_name: candidate.source_document_name || candidateSummary.source_document_name || 'uploaded_document',\n      source_document_hash: candidate.source_document_hash || candidateSummary.source_document_hash || null,\n      source_document_type: candidate.source_document_type_guess || candidateSummary.source_document_type_guess || null,\n      document_mode: candidateSummary.document_mode || 'unknown',\n      requirement_type: candidate.requirement_type || null,\n      requirement_text: candidate.requirement_text || normalized.source_requirement || '',\n      source_evidence: candidate.source_evidence || '',\n      confidence: candidate.confidence || null,\n      needs_confirmation: Boolean(candidate.needs_confirmation),\n      open_questions: candidate.open_questions || [],\n      created_at: candidate.created_at || new Date().toISOString()\n    };\n  })\n  .filter(Boolean);\n\nlet status = 'SUCCESS';\nif (failedRequirements > 0 && normalizedRequirements > 0) status = 'PARTIAL';\nif (failedRequirements > 0 && normalizedRequirements === 0) status = 'FAILED';\n\nreturn [{\n  json: {\n    status,\n    document_mode: candidateSummary.document_mode || 'unknown',\n    document_summary: candidateSummary.document_summary || '',\n    source_document_type_guess: candidateSummary.source_document_type_guess || '',\n    explicit_requirements_detected: candidateSummary.source_explicit_requirement_count || 0,\n    candidates_extracted: candidateSummary.candidates_extracted || candidateItems.length,\n    candidates_high_confidence: candidateSummary.candidates_high_confidence || 0,\n    candidates_need_confirmation: candidateSummary.candidates_need_confirmation || 0,\n    candidate_issues: candidateSummary.candidate_issues || [],\n    traceability_memory: traceabilityMemory,\n    traceability_records: traceabilityRecords,\n    requirements_received: candidateItems.length,\n    requirements_normalized: normalizedRequirements,\n    requirements_failed: failedRequirements,\n    qdrant_storage: 'SKIPPED_REQUIREMENTS_ARE_NOT_STORED',\n    next_step: 'Use the normalized_requirements output as input for Workflow 2. Workflow 2 stores validated backlog artifacts in Qdrant.',\n    requirement_candidates: candidateItems.map(item => item.requirement_candidate).filter(Boolean),\n    normalized_requirements: normalizedItems.map(item => item.normalized_requirement).filter(Boolean),\n    failed_details: failedItems.map(item => ({\n      original_text: item.original_text,\n      issues: item.issues || [],\n      retry_count: item.retry_count || 0\n    }))\n  }\n}];"
+      },
+      "id": "1b3c921d-1bc7-4764-9ce6-4b26b879f7ba",
+      "name": "Ingestion Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2048,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-5.4-nano",
+        "options": {
+          "temperature": 0
+        }
+      },
+      "id": "6e4061a2-d709-448f-899c-39e425c492ba",
+      "name": "GPT-5.4 nano (Normalizer)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [
+        160,
+        576
+      ],
+      "credentials": {
+        "openAiApi": {
+          "name": "Configure your OpenAI credential in n8n"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ `You are a requirement mining engine. Convert ANY product-related document into requirement candidates that can be normalized later.\n\nInput may be a project charter, meeting notes, stakeholder email, interview transcript, rough product notes, existing backlog notes, constraints, or mixed discovery material.\n\nReturn ONLY valid JSON. Do not use markdown or code fences.\n\nOutput schema:\n{\n  \"document_mode\": \"explicit_requirements|inferred_requirements|mixed|no_requirements_found\",\n  \"document_summary\": \"one sentence about the document\",\n  \"candidates\": [\n    {\n      \"candidate_id\": \"REQ-CAND-001\",\n      \"source_id\": \"FR01 or null\",\n      \"requirement_type\": \"functional|non_functional|business_rule|constraint|security|data|integration|reporting|assumption\",\n      \"requirement_text\": \"clear requirement candidate written as a product requirement\",\n      \"source_evidence\": \"short exact or near-exact evidence from the source document\",\n      \"confidence\": \"high|medium|low\",\n      \"needs_confirmation\": true,\n      \"open_questions\": [\"...\"]\n    }\n  ]\n}\n\nMining rules:\n- Extract explicit requirements when IDs such as FR01, NFR01, UR01, DBR01, CR01 are present.\n- Also extract implicit requirements from decisions, pain points, user needs, action items, constraints, risks, and accepted suggestions.\n- Do NOT invent facts. Every candidate must have source_evidence from the document.\n- If a statement is a suggestion, complaint, hypothesis, or action item rather than a decision, keep confidence medium/low and needs_confirmation=true.\n- If a statement is a decision, must/shall requirement, committed MVP scope, legal/security constraint, or explicit requirement ID, use confidence high when evidence is clear.\n- Preserve original requirement IDs in source_id when present.\n- Prefer atomic candidates. Split unrelated capabilities into separate candidates.\n- Use no_requirements_found with an empty candidates array if the document contains no product requirement signal.\n- Keep requirement_text concise and neutral. Do not write user stories here.\n\nDocument type guess: ${$json.document_type_guess}\nDocument signals:\n${JSON.stringify($json.document_signals, null, 2)}\n\nExplicit requirements detected by parser:\n${JSON.stringify($json.explicit_requirements, null, 2)}\n\nDocument:\n${$json.document_text}` }}"
+      },
+      "id": "requirement-miner-chain",
+      "name": "Requirement Miner (LLM Chain)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [
+        560,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const source = $('Parse Uploaded File').first().json || {};\nconst rawOutput = $input.first().json.text || $input.first().json.response || '';\nlet cleaned = String(rawOutput).trim();\nlet parsed = null;\nconst issues = [];\n\nif (cleaned.includes('```')) {\n  cleaned = cleaned\n    .replace(/^```json\\s*/i, '')\n    .replace(/^```\\s*/i, '')\n    .replace(/```\\s*$/i, '')\n    .trim();\n}\n\ntry {\n  parsed = JSON.parse(cleaned);\n} catch (error) {\n  issues.push('Requirement miner JSON parse error: ' + error.message);\n}\n\nif (!parsed || typeof parsed !== 'object') {\n  parsed = {\n    document_mode: source.explicit_requirement_count > 0 ? 'explicit_requirements' : 'no_requirements_found',\n    document_summary: 'Fallback extraction was used because miner output was invalid.',\n    candidates: []\n  };\n}\n\nif (!Array.isArray(parsed.candidates)) {\n  issues.push('Field candidates must be an array.');\n  parsed.candidates = [];\n}\n\nif (parsed.candidates.length === 0 && Array.isArray(source.explicit_requirements) && source.explicit_requirements.length > 0) {\n  parsed.document_mode = 'explicit_requirements';\n  parsed.candidates = source.explicit_requirements.map((requirement, index) => ({\n    candidate_id: 'REQ-CAND-' + String(index + 1).padStart(3, '0'),\n    source_id: requirement.req_id,\n    requirement_type: 'functional',\n    requirement_text: requirement.text,\n    source_evidence: requirement.text.slice(0, 500),\n    confidence: 'high',\n    needs_confirmation: false,\n    open_questions: []\n  }));\n  issues.push('Fallback explicit requirement extraction was used.');\n}\n\nif ((source.explicit_requirement_count || 0) >= 5) {\n  parsed.document_mode = 'explicit_requirements';\n  parsed.candidates = source.explicit_requirements.map((requirement, index) => ({\n    candidate_id: 'REQ-CAND-' + String(index + 1).padStart(3, '0'),\n    source_id: requirement.req_id,\n    requirement_type: /^NFR/i.test(requirement.req_id) ? 'non_functional' : 'functional',\n    requirement_text: requirement.text,\n    source_evidence: requirement.text.slice(0, 500),\n    confidence: 'high',\n    needs_confirmation: false,\n    open_questions: []\n  }));\n}\n\nconst allowedTypes = new Set(['functional', 'non_functional', 'business_rule', 'constraint', 'security', 'data', 'integration', 'reporting', 'assumption']);\nconst allowedConfidence = new Set(['high', 'medium', 'low']);\nconst counters = {};\nconst normalized = [];\n\nconst prefixForType = (type) => {\n  if (type === 'non_functional') return 'NFR';\n  if (type === 'business_rule') return 'BR';\n  if (type === 'constraint') return 'CON';\n  if (type === 'security') return 'SEC';\n  if (type === 'data') return 'DATA';\n  if (type === 'integration') return 'INT';\n  if (type === 'reporting') return 'REP';\n  if (type === 'assumption') return 'ASM';\n  return 'REQ';\n};\n\nfor (let i = 0; i < parsed.candidates.length; i++) {\n  const original = parsed.candidates[i] || {};\n  const type = allowedTypes.has(String(original.requirement_type || '').trim()) ? String(original.requirement_type).trim() : 'functional';\n  const confidence = allowedConfidence.has(String(original.confidence || '').trim()) ? String(original.confidence).trim() : 'medium';\n  const sourceId = original.source_id ? String(original.source_id).trim() : null;\n  const prefix = prefixForType(type);\n  counters[prefix] = (counters[prefix] || 0) + 1;\n  const syntheticId = prefix + '-' + String(counters[prefix]).padStart(3, '0');\n  const candidateId = original.candidate_id ? String(original.candidate_id).trim() : 'REQ-CAND-' + String(i + 1).padStart(3, '0');\n  const requirementText = String(original.requirement_text || '').trim();\n  const evidence = String(original.source_evidence || '').trim();\n  const openQuestions = Array.isArray(original.open_questions) ? original.open_questions.map(String).filter(Boolean) : [];\n\n  if (!requirementText) issues.push('Candidate ' + candidateId + ' is missing requirement_text.');\n  if (!evidence) issues.push('Candidate ' + candidateId + ' is missing source_evidence.');\n\n  if (requirementText && evidence) {\n    const downstreamReqId = sourceId || syntheticId;\n    normalized.push({\n      candidate_id: candidateId,\n      source_id: sourceId,\n      synthetic_req_id: downstreamReqId,\n      traceability_key: (source.source_document_hash || 'unknown') + ':' + downstreamReqId,\n      source_document_name: source.source_document_name || 'uploaded_document',\n      source_document_hash: source.source_document_hash || null,\n      source_document_type_guess: source.document_type_guess || null,\n      requirement_type: type,\n      requirement_text: requirementText,\n      source_evidence: evidence,\n      confidence,\n      needs_confirmation: Boolean(original.needs_confirmation),\n      open_questions: openQuestions\n    });\n  }\n}\n\nconst unique = [];\nconst seen = new Set();\nfor (const candidate of normalized) {\n  const key = (candidate.source_id || '') + '|' + candidate.requirement_text.toLowerCase();\n  if (!seen.has(key)) {\n    seen.add(key);\n    unique.push(candidate);\n  }\n}\n\nconst highConfidence = unique.filter((candidate) => candidate.confidence === 'high').length;\nconst needsConfirmation = unique.filter((candidate) => candidate.needs_confirmation).length;\nconst minedAt = new Date().toISOString();\nfor (const candidate of unique) {\n  candidate.created_at = minedAt;\n}\nlet documentMode = parsed.document_mode || 'inferred_requirements';\nif ((source.explicit_requirement_count || 0) === 0 && unique.length > 0) documentMode = 'inferred_requirements';\nif (source.explicit_requirement_count > 0 && unique.some((candidate) => !candidate.source_id)) documentMode = 'mixed';\nif (source.explicit_requirement_count > 0 && unique.every((candidate) => candidate.source_id)) documentMode = 'explicit_requirements';\nif (unique.length === 0) documentMode = 'no_requirements_found';\n\nreturn [{\n  json: {\n    document_mode: documentMode,\n    document_summary: parsed.document_summary || '',\n    candidate_validation_passed: unique.length > 0 && issues.filter((issue) => !issue.startsWith('Fallback')).length === 0,\n    candidate_issues: issues,\n    candidates: unique,\n    candidates_extracted: unique.length,\n    candidates_high_confidence: highConfidence,\n    candidates_need_confirmation: needsConfirmation,\n    source_document_type_guess: source.document_type_guess,\n    source_document_name: source.source_document_name || 'uploaded_document',\n    source_document_hash: source.source_document_hash || null,\n    source_explicit_requirement_count: source.explicit_requirement_count || 0\n  }\n}];"
+      },
+      "id": "requirement-candidate-validator",
+      "name": "Requirement Candidate Validator",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        784,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $('Requirement Candidate Validator').first().json || {};\nconst candidates = Array.isArray(data.candidates) ? data.candidates : [];\n\nif (candidates.length === 0) {\n  throw new Error('No requirement candidates found in the uploaded document.');\n}\n\nreturn candidates.map((candidate, index) => ({\n  json: {\n    text: [\n      'Requirement candidate ID: ' + candidate.synthetic_req_id,\n      candidate.source_id ? 'Source ID: ' + candidate.source_id : '',\n      'Requirement type: ' + candidate.requirement_type,\n      'Confidence: ' + candidate.confidence,\n      'Needs confirmation: ' + candidate.needs_confirmation,\n      'Requirement text: ' + candidate.requirement_text,\n      'Source evidence: ' + candidate.source_evidence,\n      candidate.open_questions?.length ? 'Open questions: ' + candidate.open_questions.join('; ') : ''\n    ].filter(Boolean).join('\\n'),\n    original_text: candidate.requirement_text,\n    retry_count: 0,\n    requirement_candidate: candidate,\n    document_mode: data.document_mode,\n    metadata: {\n      source: 'requirement_mining',\n      chunk_index: index,\n      req_id: candidate.synthetic_req_id,\n      source_id: candidate.source_id,\n      document_type: candidate.requirement_type,\n      confidence: candidate.confidence,\n      needs_confirmation: candidate.needs_confirmation\n    }\n  }\n}));"
+      },
+      "id": "prepare-candidate-requirements",
+      "name": "Prepare Candidate Requirements",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $('Requirement Candidate Validator').first().json || {};\nconst candidates = Array.isArray(data.candidates) ? data.candidates : [];\n\nreturn candidates.map((candidate) => ({\n  json: {\n    text: [\n      'Document type: requirement_traceability',\n      'Synthetic requirement ID: ' + candidate.synthetic_req_id,\n      'Traceability key: ' + candidate.traceability_key,\n      'Candidate ID: ' + candidate.candidate_id,\n      candidate.source_id ? 'Source ID: ' + candidate.source_id : 'Source ID: none',\n      'Source document: ' + (candidate.source_document_name || data.source_document_name || 'uploaded_document'),\n      'Source document hash: ' + (candidate.source_document_hash || data.source_document_hash || 'unknown'),\n      'Source document type: ' + (candidate.source_document_type_guess || data.source_document_type_guess || 'unknown'),\n      'Requirement type: ' + candidate.requirement_type,\n      'Confidence: ' + candidate.confidence,\n      'Needs confirmation: ' + candidate.needs_confirmation,\n      'Requirement text: ' + candidate.requirement_text,\n      'Source evidence: ' + candidate.source_evidence,\n      candidate.open_questions?.length ? 'Open questions: ' + candidate.open_questions.join('; ') : ''\n    ].filter(Boolean).join('\\n')\n  }\n}));"
+      },
+      "id": "prepare-requirement-traceability-documents",
+      "name": "Prepare Requirement Traceability Documents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "thesis_requirement_traceability",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "qdrant-store-requirement-traceability",
+      "name": "Qdrant — Store Requirement Traceability",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1,
+      "position": [
+        1232,
+        64
+      ],
+      "credentials": {
+        "qdrantApi": {
+          "name": "Configure your Qdrant credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "requirement-traceability-data-loader",
+      "name": "Requirement Traceability Data Loader",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1,
+      "position": [
+        1328,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "chunkSize": 1200,
+        "chunkOverlap": 0,
+        "options": {}
+      },
+      "id": "requirement-traceability-text-splitter",
+      "name": "Requirement Traceability Text Splitter",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        1424,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "voyage-3.5-lite",
+        "inputType": "document",
+        "batchSize": 128,
+        "truncation": true
+      },
+      "id": "embeddings-for-requirement-traceability",
+      "name": "Embeddings for Requirement Traceability",
+      "type": "n8n-nodes-voyage-embeddings.embeddingsVoyageAi",
+      "typeVersion": 1,
+      "position": [
+        1136,
+        288
+      ],
+      "notes": "Uses local Voyage AI embeddings node (document input type). Batch size is 128 to minimize requests under Voyage free-tier RPM limits. Qdrant collections must use 1024-dimensional vectors."
+    },
+    {
+      "parameters": {
+        "jsCode": "const storedItems = $input.all();\nconst preparedItems = $('Prepare Requirement Traceability Documents').all();\nconst candidates = ($('Requirement Candidate Validator').first().json || {}).candidates || [];\n\nreturn [{\n  json: {\n    traceability_memory_status: 'STORED',\n    collection: 'thesis_requirement_traceability',\n    prepared_documents: preparedItems.length,\n    stored_documents: storedItems.length || preparedItems.length,\n    traceability_records_prepared: candidates.length\n  }\n}];"
+      },
+      "id": "traceability-memory-summary",
+      "name": "Traceability Memory Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1456,
+        64
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Form Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Uploaded File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Uploaded File": {
+      "main": [
+        [
+          {
+            "node": "Requirement Miner (LLM Chain)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Inputs": {
+      "main": [
+        [
+          {
+            "node": "Normalizer (LLM Chain)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizer (LLM Chain)": {
+      "main": [
+        [
+          {
+            "node": "JSON Validator (Code)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Validator (Code)": {
+      "main": [
+        [
+          {
+            "node": "Pass / Fail?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pass / Fail?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Normalized Requirements",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Feedback Builder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Feedback Builder": {
+      "main": [
+        [
+          {
+            "node": "Retry or Skip?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry or Skip?": {
+      "main": [
+        [
+          {
+            "node": "Record Failed Requirements",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Inputs",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Record Failed Requirements": {
+      "main": [
+        [
+          {
+            "node": "Finalize Ingestion Results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Finalize Ingestion Results": {
+      "main": [
+        [
+          {
+            "node": "Ingestion Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-5.4 nano (Normalizer)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Normalizer (LLM Chain)",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Requirement Miner (LLM Chain)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Normalized Requirements": {
+      "main": [
+        [
+          {
+            "node": "Finalize Ingestion Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Requirement Miner (LLM Chain)": {
+      "main": [
+        [
+          {
+            "node": "Requirement Candidate Validator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Requirement Candidate Validator": {
+      "main": [
+        [
+          {
+            "node": "Prepare Requirement Traceability Documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Candidate Requirements": {
+      "main": [
+        [
+          {
+            "node": "Merge Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Requirement Traceability Documents": {
+      "main": [
+        [
+          {
+            "node": "Qdrant — Store Requirement Traceability",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant — Store Requirement Traceability": {
+      "main": [
+        [
+          {
+            "node": "Traceability Memory Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Traceability Memory Summary": {
+      "main": [
+        [
+          {
+            "node": "Prepare Candidate Requirements",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Requirement Traceability Data Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Qdrant — Store Requirement Traceability",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Requirement Traceability Text Splitter": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Requirement Traceability Data Loader",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings for Requirement Traceability": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant — Store Requirement Traceability",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "04d8bcaa-6361-4bbc-a922-94156027c8aa",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f1d6c5e0706f595f6efd726d904aebda3db09fb0a58206cb943bc9151f47b50a"
+  },
+  "id": "19PtRRDIuCaGIHJkho93T",
+  "tags": []
+}

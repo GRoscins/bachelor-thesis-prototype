@@ -1,0 +1,374 @@
+{
+  "name": "3. Jira Export (Backlog → Jira Cloud)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "jira-export",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "0718098a-3736-42dc-a66a-5ed2f9d008b7",
+      "name": "Webhook — Receive Backlog",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        4416,
+        544
+      ],
+      "webhookId": "jira-export-webhook"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "6e133d11-d28e-492a-a603-2d9f09f1e7cc",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        4416,
+        736
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const incoming = $input.first().json;\nconst rawBody = typeof incoming.body !== 'undefined' ? incoming.body : incoming;\nlet backlog = rawBody;\n\nif (Array.isArray(backlog) && backlog.length === 1) {\n  backlog = backlog[0];\n}\n\nif (typeof backlog === 'string') {\n  try {\n    backlog = JSON.parse(backlog);\n  } catch (error) {\n    return [{\n      json: {\n        type: 'input_error',\n        error: true,\n        message: 'Invalid input: request body is a string but not valid JSON.',\n        received: backlog.substring(0, 500)\n      }\n    }];\n  }\n}\n\nconst configSource = backlog && typeof backlog === 'object' && !Array.isArray(backlog) ? backlog : {};\nconst jiraBaseUrl = (configSource.jira_base_url || '').trim().replace(/\\/$/, '');\nconst jiraProjectKey = (configSource.jira_project_key || 'THESIS').trim() || 'THESIS';\nconst jiraEpicLinkField = (configSource.jira_epic_link_field || '').trim();\nconst jiraStoryParentMode = (configSource.jira_story_parent_mode || '').trim().toLowerCase();\nconst applyJiraExport = configSource.apply_jira_export === true || configSource.apply_jira_export === 'true';\nconst dryRun = configSource.dry_run !== false && configSource.dry_run !== 'false' && applyJiraExport !== true;\n\nif (backlog && typeof backlog.artifact_json !== 'undefined') {\n  if (typeof backlog.artifact_json === 'string') {\n    try {\n      backlog = JSON.parse(backlog.artifact_json);\n    } catch (error) {\n      return [{\n        json: {\n          type: 'input_error',\n          error: true,\n          message: 'Invalid input: artifact_json is not valid JSON.',\n          received: String(backlog.artifact_json).substring(0, 500)\n        }\n      }];\n    }\n  } else {\n    backlog = backlog.artifact_json;\n  }\n}\n\nif (!backlog || !Array.isArray(backlog.epics)) {\n  return [{\n    json: {\n      type: 'input_error',\n      error: true,\n      message: 'Invalid input: expected JSON with \"epics\" array in request body.',\n      received: JSON.stringify(rawBody).substring(0, 500)\n    }\n  }];\n}\n\nif (!jiraBaseUrl) {\n  return [{\n    json: {\n      type: 'input_error',\n      error: true,\n      message: 'Missing jira_base_url in request body. Provide Jira settings together with the backlog payload.'\n    }\n  }];\n}\n\nreturn backlog.epics.map((epic, ei) => ({\n  json: {\n    type: 'epic',\n    index: ei,\n    epic_id: epic.epic_id || `EP-${String(ei + 1).padStart(2, '0')}`,\n    jira_key: epic.jira_key || null,\n    title: epic.title,\n    description: epic.description || '',\n    traceability: epic.traceability || [],\n    jira_base_url: jiraBaseUrl,\n    jira_project_key: jiraProjectKey,\n    jira_epic_link_field: jiraEpicLinkField,\n    jira_story_parent_mode: jiraStoryParentMode,\n    apply_jira_export: applyJiraExport,\n    dry_run: dryRun,\n    stories: (epic.user_stories || []).map((us, si) => ({\n      story_id: us.story_id || `US-${String(si + 1).padStart(2, '0')}`,\n      jira_key: us.jira_key || null,\n      story: us.story,\n      priority: us.priority || 'Should',\n      traceability: us.traceability || '',\n      acceptance_criteria: us.acceptance_criteria || [],\n      assumptions: us.assumptions || [],\n      open_questions: us.open_questions || []\n    }))\n  }\n}));"
+      },
+      "id": "3720387f-e02d-41bf-b168-9ae75a2405ba",
+      "name": "Parse Backlog JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4656,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst toAdfParagraphs = (text) => (text || '')\n  .split(/\\n+/)\n  .map(line => line.trim())\n  .filter(Boolean)\n  .map(line => ({\n    type: 'paragraph',\n    content: [{ type: 'text', text: line }]\n  }));\n\nreturn items.map(({ json: item }) => {\n  const descriptionLines = [];\n  if (item.description) {\n    descriptionLines.push(item.description);\n  }\n  if (item.traceability && item.traceability.length > 0) {\n    descriptionLines.push(`Traceability: ${item.traceability.join(', ')}`);\n  }\n\n  return {\n    json: {\n      jira_base_url: item.jira_base_url,\n      jira_project_key: item.jira_project_key,\n      jira_epic_link_field: item.jira_epic_link_field,\n      jira_story_parent_mode: item.jira_story_parent_mode,\n      request_body: {\n        fields: {\n          project: { key: item.jira_project_key || 'THESIS' },\n          summary: `${item.epic_id}: ${item.title}`,\n          description: {\n            type: 'doc',\n            version: 1,\n            content: toAdfParagraphs(descriptionLines.join('\\n\\n'))\n          },\n          issuetype: { name: 'Epic' },\n          labels: ['auto-generated', 'thesis-prototype', 'artifact-id-' + item.epic_id].filter(Boolean)\n        }\n      },\n      epic_data: item\n    }\n  };\n});"
+      },
+      "id": "97184b41-e347-4b93-a8de-b422cb2506bf",
+      "name": "Build Epic Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5016,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.jira_base_url }}/rest/api/3/issue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "1f71305c-766a-46d7-9e06-9ea457d4c4e4",
+      "name": "HTTP — Create Epic in Jira",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5136,
+        544
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Configure your Jira HTTP Basic Auth credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===================================================\n// EXTRACT EPIC KEYS & PREPARE STORIES\n// Processes every created Epic and expands all of its\n// User Stories into individual Jira create requests.\n// ===================================================\n\nconst jiraResponses = $input.all();\nconst builtEpics = $('Build Epic Request').all();\n\nconst toAdfParagraphs = (text) => (text || '')\n  .split(/\\n+/)\n  .map(line => line.trim())\n  .filter(Boolean)\n  .map(line => ({\n    type: 'paragraph',\n    content: [{ type: 'text', text: line }]\n  }));\n\nreturn jiraResponses.flatMap((responseItem, index) => {\n  const jiraResponse = responseItem.json;\n  const builtEpic = builtEpics[index]?.json || {};\n  const epicData = builtEpic.epic_data;\n  const epicLinkField = (builtEpic.jira_epic_link_field || '').trim();\n  const parentMode = (builtEpic.jira_story_parent_mode || '').trim().toLowerCase();\n  const epicLinkStrategy = epicLinkField ? 'epic-link-field' : (parentMode === 'parent' ? 'parent' : 'none');\n\n  if (!epicData || !Array.isArray(epicData.stories) || epicData.stories.length === 0) {\n    return [];\n  }\n\n  const epicKey = jiraResponse.body?.key || jiraResponse.data?.key || jiraResponse.key || 'UNKNOWN';\n\n  return epicData.stories.map(story => {\n    const acLines = (story.acceptance_criteria || []).flatMap((ac, i) => [\n      `AC${i + 1}:`,\n      `Given: ${ac.given}`,\n      `When: ${ac.when}`,\n      `Then: ${ac.then}`\n    ]);\n\n    const descriptionLines = [\n      story.story,\n      ...acLines,\n      ...(story.assumptions || []).length > 0 ? ['Assumptions:', ...(story.assumptions || []).map(a => `- ${a}`)] : [],\n      ...(story.open_questions || []).length > 0 ? ['Open Questions:', ...(story.open_questions || []).map(q => `- ${q}`)] : [],\n      `Traceability: ${story.traceability}`,\n      `Parent Epic: ${epicKey}`\n    ].filter(Boolean);\n\n    const priorityMap = {\n      'Must': 'Highest',\n      'Should': 'High',\n      'Could': 'Medium',\n      \"Won't\": 'Low'\n    };\n\n    const fields = {\n      project: { key: builtEpic.jira_project_key || 'THESIS' },\n      summary: `${story.story_id}: ${(story.story || 'Generated user story').substring(0, 120)}`,\n      description: {\n        type: 'doc',\n        version: 1,\n        content: toAdfParagraphs(descriptionLines.join('\\n'))\n      },\n      issuetype: { name: 'Story' },\n      priority: { name: priorityMap[story.priority] || 'Medium' },\n      labels: ['auto-generated', 'thesis-prototype', story.traceability].filter(Boolean)\n    };\n\n    if (epicLinkStrategy === 'epic-link-field') {\n      fields[epicLinkField] = epicKey;\n    } else if (epicLinkStrategy === 'parent') {\n      fields.parent = { key: epicKey };\n    }\n\n    return {\n      json: {\n        type: 'story',\n        jira_base_url: builtEpic.jira_base_url,\n        epic_key: epicKey,\n        epic_title: epicData.title,\n        story_id: story.story_id,\n        epic_link_strategy: epicLinkStrategy,\n        request_body: {\n          fields\n        }\n      }\n    };\n  });\n});"
+      },
+      "id": "b2ec7f2a-d05d-450a-acf8-d08135866f08",
+      "name": "Prepare User Story Requests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5376,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.jira_base_url }}/rest/api/3/issue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request_body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "9fecf6f2-e100-43c4-86f6-b0f4c844113e",
+      "name": "HTTP — Create Stories in Jira",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5616,
+        544
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Configure your Jira HTTP Basic Auth credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===================================================\n// EXPORT SUMMARY\n// Aggregates story creation results across all epics.\n// ===================================================\n\nconst storyResults = $input.all();\nconst preparedStories = $('Prepare User Story Requests').all();\nconst epicLinkStrategy = preparedStories[0]?.json?.epic_link_strategy || 'none';\n\nconst created = [];\nconst failed = [];\nconst epicSummaryMap = new Map();\n\npreparedStories.forEach(item => {\n  const epicKey = item.json.epic_key || 'N/A';\n  if (!epicSummaryMap.has(epicKey)) {\n    epicSummaryMap.set(epicKey, {\n      epic_key: epicKey,\n      epic_title: item.json.epic_title || '',\n      stories_created: 0,\n      stories_failed: 0,\n      total_stories: 0\n    });\n  }\n\n  epicSummaryMap.get(epicKey).total_stories += 1;\n});\n\nstoryResults.forEach((result, index) => {\n  const status = result.json.statusCode || result.json.body?.statusCode || 201;\n  const storyMeta = preparedStories[index]?.json || {};\n  const epicKey = storyMeta.epic_key || 'N/A';\n\n  if (!epicSummaryMap.has(epicKey)) {\n    epicSummaryMap.set(epicKey, {\n      epic_key: epicKey,\n      epic_title: storyMeta.epic_title || '',\n      stories_created: 0,\n      stories_failed: 0,\n      total_stories: 0\n    });\n  }\n\n  if (status >= 200 && status < 300) {\n    created.push(result);\n    epicSummaryMap.get(epicKey).stories_created += 1;\n  } else {\n    failed.push({ result, storyMeta });\n    epicSummaryMap.get(epicKey).stories_failed += 1;\n  }\n});\n\nconst epicKeys = Array.from(epicSummaryMap.keys());\nconst epicLabel = epicKeys.length <= 1 ? `Epic: ${epicKeys[0] || 'N/A'}` : `Epics: ${epicKeys.join(', ')}`;\nconst totalStories = preparedStories.length;\nconst linkWarning = epicLinkStrategy === 'none'\n  ? ' Stories were created without an explicit Story-to-Epic link. Set JIRA_EPIC_LINK_FIELD or JIRA_STORY_PARENT_MODE=parent before exporting to Jira.'\n  : '';\n\nreturn [{\n  json: {\n    status: failed.length === 0 ? 'SUCCESS' : 'PARTIAL',\n    epic_key: epicKeys[0] || 'N/A',\n    epic_keys: epicKeys,\n    epics_created: epicKeys.length,\n    epic_link_strategy: epicLinkStrategy,\n    stories_created: created.length,\n    stories_failed: failed.length,\n    total_stories: totalStories,\n    epic_summaries: Array.from(epicSummaryMap.values()),\n    message: `Jira export complete. ${epicLabel}. ${created.length}/${totalStories} stories created successfully.${failed.length > 0 ? ' Some stories failed — check execution log for details.' : ''}${linkWarning}`,\n    failed_details: failed.map(({ result, storyMeta }) => ({\n      epic_key: storyMeta.epic_key || 'N/A',\n      story_id: storyMeta.story_id || 'N/A',\n      statusCode: result.json.statusCode || result.json.body?.statusCode,\n      error: result.json.body?.errorMessages || result.json.body?.errors\n    }))\n  }\n}];"
+      },
+      "id": "e1f301f9-0f70-4e15-82d7-d2e1701c3d33",
+      "name": "Export Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5856,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "valid-backlog-check",
+              "leftValue": "={{ $json.error !== true && $json.type === \"epic\" }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "valid-backlog-if",
+      "name": "Valid Backlog?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4776,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json || {};\nreturn [{\n  json: {\n    status: 'FAILED',\n    message: item.message || 'Invalid backlog payload.',\n    received: item.received || null\n  }\n}];"
+      },
+      "id": "invalid-backlog-response",
+      "name": "Invalid Backlog Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4896,
+        736
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "apply-jira-export-check",
+              "leftValue": "={{ $json.apply_jira_export === true && $json.dry_run !== true && !$json.jira_key }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "apply-jira-export",
+      "name": "Apply Jira Export?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4912,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all().map(item => item.json || {});\nconst epics = items.length;\nconst stories = items.reduce((sum, item) => sum + (Array.isArray(item.stories) ? item.stories.length : 0), 0);\nconst existingEpics = items.filter(item => item.jira_key).map(item => item.jira_key);\nconst reason = items.some(item => item.apply_jira_export === true)\n  ? 'Some epics already have Jira keys and were skipped to avoid duplicates.'\n  : 'Dry run only. Set apply_jira_export=true to create Jira issues intentionally.';\n\nreturn [{\n  json: {\n    status: 'DRY_RUN',\n    epics_planned: epics,\n    stories_planned: stories,\n    existing_epics_skipped: existingEpics,\n    message: `Jira export dry run. ${epics} epics and ${stories} stories were prepared but not created. ${reason}`\n  }\n}];"
+      },
+      "id": "jira-export-dry-run-summary",
+      "name": "Jira Export Dry Run Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5136,
+        736
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook — Receive Backlog": {
+      "main": [
+        [
+          {
+            "node": "Parse Backlog JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Parse Backlog JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Backlog JSON": {
+      "main": [
+        [
+          {
+            "node": "Valid Backlog?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Epic Request": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Create Epic in Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP — Create Epic in Jira": {
+      "main": [
+        [
+          {
+            "node": "Prepare User Story Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare User Story Requests": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Create Stories in Jira",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP — Create Stories in Jira": {
+      "main": [
+        [
+          {
+            "node": "Export Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Export Summary": {},
+    "Valid Backlog?": {
+      "main": [
+        [
+          {
+            "node": "Apply Jira Export?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invalid Backlog Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invalid Backlog Response": {},
+    "Apply Jira Export?": {
+      "main": [
+        [
+          {
+            "node": "Build Epic Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Jira Export Dry Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "34408531-aecb-4d2f-a8d9-0adeb89a9e96",
+  "meta": {
+    "instanceId": "f1d6c5e0706f595f6efd726d904aebda3db09fb0a58206cb943bc9151f47b50a"
+  },
+  "id": "k3vQ9LEMti7ji2Al",
+  "tags": []
+}

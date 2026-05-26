@@ -1,0 +1,29 @@
+FR01 — User Registration
+The system shall allow new users to create an account by providing their full name, a valid email address, and a password, granting them access to personalized features such as book reservations and loan history.
+
+FR02 — Book Search and Browsing
+The system shall allow users to search for books by title, author, ISBN, or category, and browse the full catalog with filtering and sorting options.
+
+FR03 — Book Loan Processing
+The system shall allow librarians to process book loans by scanning or entering the book ID and the member ID, recording the loan date and expected return date. The maximum loan period is 14 days.
+
+FR04 — Book Return Processing
+The system shall allow librarians to process book returns, automatically calculating any overdue fines based on the number of days past the return date. The fine rate is $0.50 per day.
+
+FR05 — Book Reservation
+The system shall allow registered users to reserve a book that is currently on loan. When the book is returned, the system shall notify the first user in the reservation queue via email.
+
+FR06 — Member Account Management
+The system shall allow members to update their profile information including name, email address, and phone number. Members shall also be able to change their password after verifying their current password.
+
+FR07 — Librarian Dashboard
+The system shall provide librarians with a dashboard displaying today's due returns, overdue loans, active reservations, and new member registrations grouped by date.
+
+FR08 — Book Catalog Management
+The system shall allow librarians to add, edit, and remove books from the catalog. Each book entry shall include title, author(s), ISBN, publication year, category, and number of available copies.
+
+FR09 — Overdue Notifications
+The system shall automatically send an email reminder to members 2 days before a loan is due and another email on the day the loan becomes overdue.
+
+FR10 — Reporting
+The system shall allow library administrators to generate monthly reports summarizing total loans, returns, overdue items, most borrowed books, and most active members.

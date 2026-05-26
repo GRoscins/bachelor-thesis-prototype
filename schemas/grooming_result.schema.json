@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thesis.local/schemas/grooming_result.schema.json",
+  "title": "Jira Grooming Result",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "grooming_summary",
+    "groomed_backlog",
+    "jira_update_plan",
+    "new_issue_suggestions",
+    "duplicate_candidates",
+    "open_questions"
+  ],
+  "properties": {
+    "grooming_summary": { "type": "string" },
+    "groomed_backlog": { "$ref": "backlog_artifact.schema.json" },
+    "jira_update_plan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["issue_key", "operation", "reason"],
+        "properties": {
+          "issue_key": { "type": "string", "minLength": 1 },
+          "operation": { "enum": ["update"] },
+          "summary": { "type": ["string", "null"] },
+          "description": { "type": ["string", "null"] },
+          "priority": { "type": ["string", "null"], "enum": ["Highest", "High", "Medium", "Low", null] },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "new_issue_suggestions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["type", "summary", "reason"],
+        "properties": {
+          "type": { "enum": ["Epic", "Story"] },
+          "summary": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "duplicate_candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["issue_keys", "reason", "recommended_action"],
+        "properties": {
+          "issue_keys": { "type": "array", "items": { "type": "string" } },
+          "reason": { "type": "string" },
+          "recommended_action": { "type": "string" }
+        }
+      }
+    },
+    "open_questions": { "type": "array", "items": { "type": "string" } },
+    "moscow_validation": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["overall_pass", "priority_counts", "issues", "summary"],
+      "properties": {
+        "overall_pass": { "type": "boolean" },
+        "score": { "type": "string" },
+        "priority_counts": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 },
+          "properties": {
+            "Must": { "type": "integer", "minimum": 0 },
+            "Should": { "type": "integer", "minimum": 0 },
+            "Could": { "type": "integer", "minimum": 0 },
+            "Won't": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["severity", "rule", "message"],
+            "properties": {
+              "severity": { "enum": ["error", "warning"] },
+              "story_id": { "type": ["string", "null"] },
+              "rule": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "summary": { "type": "string" }
+      }
+    }
+  }
+}

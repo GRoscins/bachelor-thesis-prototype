@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thesis.local/schemas/requirement_candidate.schema.json",
+  "title": "Mined Requirement Candidate",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "candidate_id",
+    "source_id",
+    "synthetic_req_id",
+    "requirement_type",
+    "requirement_text",
+    "source_evidence",
+    "confidence",
+    "needs_confirmation",
+    "open_questions"
+  ],
+  "properties": {
+    "candidate_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_id": {
+      "type": ["string", "null"]
+    },
+    "synthetic_req_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable ID used downstream when the source document does not provide a requirement ID."
+    },
+    "requirement_type": {
+      "enum": [
+        "functional",
+        "non_functional",
+        "business_rule",
+        "constraint",
+        "security",
+        "data",
+        "integration",
+        "reporting",
+        "assumption"
+      ]
+    },
+    "requirement_text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_evidence": {
+      "type": "string",
+      "minLength": 1
+    },
+    "confidence": {
+      "enum": ["high", "medium", "low"]
+    },
+    "needs_confirmation": {
+      "type": "boolean"
+    },
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

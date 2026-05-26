@@ -1,0 +1,38 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.16.3
+    container_name: thesis_qdrant
+    ports:
+      - "6333:6333"
+    volumes:
+      - ./qdrant_storage:/qdrant/storage
+    restart: unless-stopped
+
+  n8n:
+    image: n8nio/n8n:2.6.4
+    container_name: thesis_n8n
+    ports:
+      - "5678:5678"
+    environment:
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Europe/Riga}
+      - TZ=${TZ:-Europe/Riga}
+      - N8N_DIAGNOSTICS_ENABLED=${N8N_DIAGNOSTICS_ENABLED:-false}
+      - N8N_VERSION_NOTIFICATIONS_ENABLED=${N8N_VERSION_NOTIFICATIONS_ENABLED:-false}
+      - EXECUTIONS_DATA_PRUNE=${EXECUTIONS_DATA_PRUNE:-true}
+      - EXECUTIONS_DATA_MAX_AGE=${EXECUTIONS_DATA_MAX_AGE:-168}
+      - N8N_INSIGHTS_FLUSH_INTERVAL_SECONDS=${N8N_INSIGHTS_FLUSH_INTERVAL_SECONDS:-86400}
+      - DB_SQLITE_POOL_SIZE=${DB_SQLITE_POOL_SIZE:-1}
+      - DB_SQLITE_VACUUM_ON_STARTUP=${DB_SQLITE_VACUUM_ON_STARTUP:-true}
+      - NODE_FUNCTION_ALLOW_BUILTIN=fs,path
+      - JIRA_BASE_URL=${JIRA_BASE_URL:-}
+      - JIRA_PROJECT_KEY=${JIRA_PROJECT_KEY:-}
+      - JIRA_USER_EMAIL=${JIRA_USER_EMAIL:-}
+      - JIRA_API_TOKEN=${JIRA_API_TOKEN:-}
+      - JIRA_EPIC_LINK_FIELD=${JIRA_EPIC_LINK_FIELD:-}
+      - JIRA_STORY_PARENT_MODE=${JIRA_STORY_PARENT_MODE:-parent}
+    volumes:
+      - ./n8n_data:/home/node/.n8n
+      - ./data:/data
+    depends_on:
+      - qdrant
+    restart: unless-stopped

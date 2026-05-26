@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thesis.local/schemas/normalized_requirement.schema.json",
+  "title": "Normalized Requirement",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "req_id",
+    "source_requirement",
+    "domain",
+    "primary_actor",
+    "user_goal",
+    "trigger",
+    "success_outcome",
+    "constraints",
+    "security_note",
+    "open_questions"
+  ],
+  "properties": {
+    "req_id": { "type": "string", "minLength": 1 },
+    "source_requirement": { "type": "string", "minLength": 1 },
+    "domain": { "type": "string", "minLength": 1 },
+    "primary_actor": { "type": ["string", "null"] },
+    "user_goal": { "type": ["string", "null"] },
+    "trigger": { "type": ["string", "null"] },
+    "success_outcome": { "type": ["string", "null"] },
+    "constraints": { "type": "array", "items": { "type": "string" } },
+    "security_note": { "type": ["string", "null"] },
+    "open_questions": { "type": "array", "items": { "type": "string" } }
+  }
+}

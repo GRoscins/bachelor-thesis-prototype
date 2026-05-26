@@ -1,0 +1,812 @@
+{
+  "name": "4. Jira Backlog Grooming & Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Jira Backlog Grooming",
+        "formDescription": "Pull Jira backlog, compare it with artifact memory, groom the backlog, store the groomed artifacts in Qdrant, and optionally update Jira issue text.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Jira Base URL",
+              "fieldType": "text",
+              "placeholder": "https://your-jira-domain.example.com",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Project Key",
+              "fieldType": "text",
+              "placeholder": "DEMO",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "JQL",
+              "fieldType": "textarea",
+              "placeholder": "project = DEMO AND issuetype in (Epic, Story) AND statusCategory != Done ORDER BY Rank ASC",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Apply Jira Updates",
+              "fieldType": "checkbox",
+              "requiredField": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "08482f3b-1bd4-4d03-ba4c-6d1ada49a769",
+      "name": "Form Trigger",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        -944,
+        320
+      ],
+      "webhookId": "jira-backlog-grooming-form"
+    },
+    {
+      "parameters": {
+        "jsCode": "const incoming = $input.first().json || {};\nconst env = typeof process !== 'undefined' && process.env ? process.env : {};\nconst baseUrl = String(incoming['Jira Base URL'] || env.JIRA_BASE_URL || '').trim().replace(/[/]$/, '');\nconst projectKey = String(incoming['Project Key'] || env.JIRA_PROJECT_KEY || 'THESIS').trim();\nconst defaultJql = 'project = ' + projectKey + ' AND issuetype in (Epic, Story) AND statusCategory != Done ORDER BY Rank ASC';\nconst jql = String(incoming.JQL || defaultJql).trim();\nconst applyUpdates = incoming['Apply Jira Updates'] === true || incoming['Apply Jira Updates'] === 'true';\n\nif (!baseUrl) throw new Error('Jira Base URL is required.');\nif (!projectKey) throw new Error('Project Key is required.');\n\nreturn [{\n  json: {\n    jira_base_url: baseUrl,\n    jira_project_key: projectKey,\n    jql,\n    apply_jira_updates: applyUpdates,\n    search_body: {\n      jql,\n      maxResults: 100,\n      fields: ['summary', 'description', 'issuetype', 'priority', 'status', 'parent', 'labels', 'updated']\n    }\n  }\n}];"
+      },
+      "id": "442e4a9e-8ab6-4bbf-aa9c-6bd91760a688",
+      "name": "Build Jira Search Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.jira_base_url }}/rest/api/3/search/jql",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.search_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "860e399d-22fe-4479-8a79-3fdf557eb274",
+      "name": "HTTP — Fetch Jira Backlog",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -496,
+        320
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Configure your Jira HTTP Basic Auth credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json || {};\nconst request = $('Build Jira Search Request').first().json || {};\nconst body = response.body || response;\nconst issues = Array.isArray(body.issues) ? body.issues : [];\n\nconst adfToText = (node) => {\n  if (!node) return '';\n  if (typeof node === 'string') return node;\n  if (Array.isArray(node)) return node.map(adfToText).filter(Boolean).join('\\n');\n  const ownText = node.text || '';\n  const childText = node.content ? adfToText(node.content) : '';\n  return [ownText, childText].filter(Boolean).join(node.type === 'paragraph' ? '\\n' : ' ');\n};\n\nconst simplifiedIssues = issues.map(issue => {\n  const fields = issue.fields || {};\n  return {\n    key: issue.key,\n    issue_type: fields.issuetype?.name || '',\n    summary: fields.summary || '',\n    description: adfToText(fields.description).replace(/\\s+\\n/g, '\\n').trim(),\n    priority: fields.priority?.name || null,\n    status: fields.status?.name || null,\n    parent_key: fields.parent?.key || null,\n    labels: fields.labels || [],\n    updated: fields.updated || null\n  };\n});\n\nconst jiraKeys = simplifiedIssues.map((issue) => issue.key).filter(Boolean);\nconst groomingPrompt = [\n  'Jira project: ' + request.jira_project_key,\n  'JQL: ' + request.jql,\n  'Apply Jira updates requested: ' + request.apply_jira_updates,\n  'Exact Jira keys in scope: ' + (jiraKeys.length ? jiraKeys.join(', ') : 'none'),\n  '',\n  'Jira backlog issues:',\n  JSON.stringify(simplifiedIssues, null, 2),\n  '',\n  'Groom this backlog against artifact memory in Qdrant.',\n  'First query artifact memory with the exact Jira keys above, then with summaries and traceability terms.',\n  'Use retrieved memory only when it mentions one of the in-scope Jira keys, a parent/child key, or a clearly matching traceability/source requirement. If retrieved artifacts are unrelated, treat them as context mismatch and do not blend them into the groomed backlog.',\n  '',\n  'Duplicate handling is mandatory:',\n  '- Detect semantic duplicates and overlapping stories even when wording differs.',\n  '- Choose a canonical issue/story for each duplicate cluster.',\n  '- The groomed_backlog must contain canonical stories only. Do not include duplicate stories as separate backlog items.',\n  '- Add removed duplicate Jira keys to duplicate_resolution_plan and duplicate_candidates.',\n  '- Preserve removed duplicate keys in the canonical story traceability when helpful.',\n  '- If duplicate confidence is low, keep both stories and record the uncertainty in open_questions instead of deleting from the canonical backlog.',\n  '',\n  'Assign MoSCoW priorities to every canonical story and keep them grounded in Jira text plus matching artifact memory.',\n  'Return ONLY valid JSON matching this shape:',\n  JSON.stringify({\n    grooming_summary: 'short summary',\n    groomed_backlog: { epics: [{ epic_id: 'EP-01 or Jira epic key', jira_key: 'KAN-1 or null', title: '...', description: '...', traceability: ['KAN-1', 'FR01'], user_stories: [{ story_id: 'US-01 or Jira story key', jira_key: 'KAN-2 or null', story: 'As a <role>, I want <action>, so that <value>.', priority: \"Must|Should|Could|Won't\", traceability: 'KAN-2|FR01', acceptance_criteria: [{ given: '...', when: '...', then: '...' }], assumptions: ['...'], open_questions: ['...'] }] }] },\n    jira_update_plan: [{ issue_key: 'KAN-2', operation: 'update', summary: 'optional', description: 'optional plain text', priority: 'Highest|High|Medium|Low|null', reason: '...' }],\n    new_issue_suggestions: [{ type: 'Epic|Story', summary: '...', reason: '...' }],\n    duplicate_candidates: [{ issue_keys: ['KAN-2', 'KAN-8'], reason: '...', recommended_action: 'remove duplicate after replacement sync' }],\n    duplicate_resolution_plan: [{ canonical_issue_key: 'KAN-2', duplicate_issue_keys: ['KAN-8'], confidence: 'high|medium|low', reason: '...', canonical_story_id: 'KAN-2', remove_from_groomed_backlog: true }],\n    open_questions: ['...']\n  }, null, 2),\n  '',\n  'Rules:',\n  '- Use Jira issue text and retrieved artifact memory as the only facts.',\n  '- Do not invent missing business rules.',\n  '- Put uncertainty in assumptions or open_questions.',\n  '- Only include Jira update operations for safe summary, description, or priority refinements.',\n  '- Do not perform deletion in this workflow; only return duplicate_resolution_plan.',\n  '- Return the complete canonical groomed backlog, not only changed items.',\n  '- Treat Qdrant as the artifact snapshot memory. Do not include workflow status messages or infrastructure errors as backlog facts.'\n].join('\\n');\n\nreturn [{ json: { jira_base_url: request.jira_base_url, jira_project_key: request.jira_project_key, jql: request.jql, apply_jira_updates: request.apply_jira_updates, jira_issues_count: simplifiedIssues.length, jira_issues: simplifiedIssues, grooming_prompt: groomingPrompt, moscow_retry_count: 0, moscow_max_retries: 2 } }];"
+      },
+      "id": "b1303ae1-736d-481e-aaa7-b59006597224",
+      "name": "Prepare Grooming Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -272,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.grooming_prompt }}",
+        "options": {
+          "systemMessage": "You are an Agile backlog grooming agent.\n\nThe vector database stores validated backlog artifacts. Jira is the operational backlog. Your task is to compare the Jira backlog with artifact memory and produce a groomed canonical backlog plus a conservative Jira update plan.\n\nCapabilities:\n- Call 'Qdrant_Backlog_Artifacts_KB' to retrieve existing backlog artifacts by Jira key, story text, epic title, traceability, priority, or acceptance criteria.\n\nGrooming goals:\n- Detect semantic duplicates or overlapping Jira stories, even when wording differs.\n- Choose one canonical story for each duplicate cluster.\n- Remove duplicate stories from groomed_backlog; keep only canonical stories there.\n- Return duplicate_resolution_plan with duplicate Jira keys for human-confirmed replacement sync.\n- Improve unclear user stories by adding INVEST-friendly wording and acceptance criteria.\n- Preserve Jira keys for canonical existing issues.\n- Keep traceability to Jira keys and original requirement IDs when present.\n- Prefer updates to summary/description/priority. Do not directly delete Jira issues from this workflow.\n- Store groomed artifacts as the new artifact memory representation.\n\nOutput ONLY valid JSON matching this schema:\n{\n  \"grooming_summary\": \"...\",\n  \"groomed_backlog\": {\n    \"epics\": [\n      {\n        \"epic_id\": \"EP-01 or Jira epic key\",\n        \"jira_key\": \"KAN-1 or null\",\n        \"title\": \"...\",\n        \"description\": \"...\",\n        \"traceability\": [\"KAN-1\", \"FR01\"],\n        \"user_stories\": [\n          {\n            \"story_id\": \"US-01 or Jira story key\",\n            \"jira_key\": \"KAN-2 or null\",\n            \"story\": \"As a <role>, I want <action>, so that <value>.\",\n            \"priority\": \"Must|Should|Could|Won't\",\n            \"traceability\": \"KAN-2 or FR01\",\n            \"acceptance_criteria\": [\n              {\"given\": \"...\", \"when\": \"...\", \"then\": \"...\"}\n            ],\n            \"assumptions\": [\"...\"],\n            \"open_questions\": [\"...\"]\n          }\n        ]\n      }\n    ]\n  },\n  \"jira_update_plan\": [\n    {\n      \"issue_key\": \"KAN-2\",\n      \"operation\": \"update\",\n      \"summary\": \"optional updated summary\",\n      \"description\": \"optional updated plain-text description\",\n      \"priority\": \"Highest|High|Medium|Low or null\",\n      \"reason\": \"why this Jira issue should be updated\"\n    }\n  ],\n  \"new_issue_suggestions\": [\n    {\"type\": \"Epic|Story\", \"summary\": \"...\", \"reason\": \"...\"}\n  ],\n  \"duplicate_candidates\": [\n    {\"issue_keys\": [\"KAN-2\", \"KAN-8\"], \"reason\": \"...\", \"recommended_action\": \"remove duplicate after replacement sync\"}\n  ],\n  \"duplicate_resolution_plan\": [\n    {\n      \"canonical_issue_key\": \"KAN-2\",\n      \"duplicate_issue_keys\": [\"KAN-8\"],\n      \"confidence\": \"high|medium|low\",\n      \"reason\": \"...\",\n      \"canonical_story_id\": \"KAN-2\",\n      \"remove_from_groomed_backlog\": true\n    }\n  ],\n  \"open_questions\": [\"...\"]\n}\n\nRules:\n- Use Jira issue text and retrieved artifact memory as the only facts.\n- Do not invent missing business rules. Capture uncertainty in assumptions or open_questions.\n- Only include Jira update operations for safe text/priority refinements. Do not transition, delete, or close issues inside this workflow.\n- If duplicate confidence is low, keep both stories and explain the uncertainty in open_questions.\n- Return the complete canonical groomed backlog, not only changed items."
+        }
+      },
+      "id": "830d190c-15c1-443f-90fe-169d39267b58",
+      "name": "Grooming Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        0,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-5.4-nano",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "6ed94a48-c114-414b-bf99-76d4a7b006ad",
+      "name": "GPT-5.4 nano Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [
+        -64,
+        352
+      ],
+      "credentials": {
+        "openAiApi": {
+          "name": "Configure your OpenAI credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "retrieve-as-tool",
+        "toolName": "Qdrant_Backlog_Artifacts_KB",
+        "toolDescription": "Searches validated Agile backlog artifacts stored in Qdrant: epics, user stories, acceptance criteria, priorities, traceability, Jira keys, assumptions, and open questions.",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "thesis_backlog_artifacts",
+          "mode": "id"
+        },
+        "topK": 10,
+        "options": {}
+      },
+      "id": "f7a0fc08-9f8a-4fcf-aa42-eff45286f7c4",
+      "name": "Qdrant — Retrieve Artifact Memory",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1,
+      "position": [
+        112,
+        352
+      ],
+      "credentials": {
+        "qdrantApi": {
+          "name": "Configure your Qdrant credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "voyage-3.5-lite",
+        "inputType": "query",
+        "batchSize": 128,
+        "truncation": true
+      },
+      "id": "77c49ed2-feba-4802-92d6-6eca8e127b54",
+      "name": "Embeddings for Retrieval",
+      "type": "n8n-nodes-voyage-embeddings.embeddingsVoyageAi",
+      "typeVersion": 1,
+      "position": [
+        192,
+        560
+      ],
+      "notes": "Uses local Voyage AI embeddings node (query input type). Batch size is 128 to minimize requests under Voyage free-tier RPM limits. Qdrant collections must use 1024-dimensional vectors."
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.output || '';\nconst originalSource = $('Prepare Grooming Input').first().json || {};\nlet retrySource = {};\ntry { retrySource = $('MoSCoW Feedback Builder').first().json || {}; } catch (error) { retrySource = {}; }\nconst source = Object.keys(retrySource).length > 0 ? { ...originalSource, ...retrySource } : originalSource;\nlet cleaned = String(raw).trim();\nlet parsed;\n\nif (cleaned.includes('\\`\\`\\`')) {\n  cleaned = cleaned\n    .replace(/^\\`\\`\\`json\\s*/i, '')\n    .replace(/^\\`\\`\\`\\s*/i, '')\n    .replace(/\\`\\`\\`\\s*$/i, '')\n    .trim();\n}\n\ntry { parsed = JSON.parse(cleaned); } catch (error) { throw new Error('Grooming agent did not return valid JSON: ' + error.message + '\\nOutput preview: ' + cleaned.slice(0, 500)); }\n\nconst duplicateResolutionPlan = Array.isArray(parsed.duplicate_resolution_plan) ? parsed.duplicate_resolution_plan : [];\nconst duplicateCandidates = Array.isArray(parsed.duplicate_candidates) ? parsed.duplicate_candidates : [];\nconst duplicateKeys = new Set();\nfor (const item of duplicateResolutionPlan) {\n  for (const key of item.duplicate_issue_keys || []) duplicateKeys.add(key);\n}\n\nconst groomedBacklog = parsed.groomed_backlog || { epics: [] };\nfor (const epic of groomedBacklog.epics || []) {\n  epic.user_stories = (epic.user_stories || []).filter((story) => !story.jira_key || !duplicateKeys.has(story.jira_key));\n}\n\nreturn [{ json: { ...source, grooming_result: parsed, groomed_backlog: groomedBacklog, jira_update_plan: parsed.jira_update_plan || [], duplicate_candidates: duplicateCandidates, duplicate_resolution_plan: duplicateResolutionPlan, duplicate_issue_keys: Array.from(duplicateKeys), raw_output: raw } }];"
+      },
+      "id": "b1a00d7d-e1d9-4b70-a779-0c177853792c",
+      "name": "Parse Grooming Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        384,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $('MoSCoW Validator').first().json || {};\nconst backlog = data.groomed_backlog || { epics: [] };\nconst syncedAt = new Date().toISOString();\nconst docs = [];\n\nconst compactList = (value) => Array.isArray(value) ? value.filter(Boolean).join(', ') : (value || '');\nconst normalizePriority = (value) => {\n  const raw = String(value || '').trim().toLowerCase().replace(/[’']/g, '');\n  if (raw === 'must') return 'Must';\n  if (raw === 'should') return 'Should';\n  if (raw === 'could') return 'Could';\n  if (raw === 'wont' || raw === 'will not') return \"Won't\";\n  return value || '';\n};\n\nfor (const epic of backlog.epics || []) {\n  const epicId = epic.epic_id || epic.jira_key || epic.title || 'EPIC';\n  docs.push({\n    json: {\n      text: [\n        'Document type: backlog_artifact',\n        'Artifact type: epic',\n        'Artifact ID: ' + epicId,\n        epic.jira_key ? 'Jira key: ' + epic.jira_key : '',\n        epic.title ? 'Title: ' + epic.title : '',\n        epic.description ? 'Description: ' + epic.description : '',\n        epic.traceability?.length ? 'Traceability: ' + compactList(epic.traceability) : ''\n      ].filter(Boolean).join('\\n')\n    }\n  });\n\n  for (const story of epic.user_stories || []) {\n    const storyId = story.story_id || story.jira_key || 'USER_STORY';\n    const acText = (story.acceptance_criteria || [])\n      .map((ac, i) => 'AC' + (i + 1) + ': Given ' + (ac.given || '') + ' When ' + (ac.when || '') + ' Then ' + (ac.then || ''))\n      .join('\\n');\n\n    docs.push({\n      json: {\n        text: [\n          'Document type: backlog_artifact',\n          'Artifact type: user_story',\n          'Artifact ID: ' + storyId,\n          story.jira_key ? 'Jira key: ' + story.jira_key : '',\n          'Parent epic: ' + epicId,\n          story.story ? 'Story: ' + story.story : '',\n          story.priority ? 'MoSCoW priority: ' + normalizePriority(story.priority) : '',\n          story.traceability ? 'Traceability: ' + story.traceability : '',\n          acText,\n          story.assumptions?.length ? 'Assumptions: ' + story.assumptions.join('; ') : '',\n          story.open_questions?.length ? 'Open questions: ' + story.open_questions.join('; ') : ''\n        ].filter(Boolean).join('\\n')\n      }\n    });\n  }\n}\n\nif (docs.length === 0) {\n  throw new Error('MoSCoW-passed grooming result contained no backlog artifacts to store.');\n}\n\nreturn docs;"
+      },
+      "id": "96ebe7d3-b2bf-4104-80d2-7ac138cc1130",
+      "name": "Prepare Artifact Memory Documents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        608,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "thesis_backlog_artifacts",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "71125fc0-205f-4bae-9747-f53f988b8e15",
+      "name": "Qdrant — Store Groomed Artifacts",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1,
+      "position": [
+        944,
+        128
+      ],
+      "credentials": {
+        "qdrantApi": {
+          "name": "Configure your Qdrant credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "b8b5e1bf-e914-4de2-b395-d924d709eebb",
+      "name": "Artifact Data Loader",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "chunkSize": 1600,
+        "chunkOverlap": 0,
+        "options": {}
+      },
+      "id": "20027b39-a5c3-4998-866a-82a8020aa6c9",
+      "name": "Artifact Text Splitter",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "voyage-3.5-lite",
+        "inputType": "document",
+        "batchSize": 128,
+        "truncation": true
+      },
+      "id": "0e9e9b72-23d9-4ab1-9fc9-7f7c2f1b4b37",
+      "name": "Embeddings for Artifact Storage",
+      "type": "n8n-nodes-voyage-embeddings.embeddingsVoyageAi",
+      "typeVersion": 1,
+      "position": [
+        912,
+        352
+      ],
+      "notes": "Uses local Voyage AI embeddings node (document input type). Batch size is 128 to minimize requests under Voyage free-tier RPM limits. Qdrant collections must use 1024-dimensional vectors."
+    },
+    {
+      "parameters": {
+        "jsCode": "const storedItems = $input.all();\nconst prepared = $('Prepare Artifact Memory Documents').all();\nconst parsed = $('MoSCoW Validator').first().json || {};\nlet clearResult = {};\n\ntry {\n  clearResult = $('HTTP — Clear Artifact Memory').first().json || {};\n} catch (error) {\n  clearResult = { clear_status: 'UNAVAILABLE', message: error.message };\n}\n\nreturn [{\n  json: {\n    ...parsed,\n    artifact_memory_status: 'STORED',\n    artifact_memory_clear: {\n      collection: 'thesis_backlog_artifacts',\n      statusCode: clearResult.statusCode || clearResult.code || null,\n      body: clearResult.body || clearResult\n    },\n    artifact_collection: 'thesis_backlog_artifacts',\n    prepared_documents: prepared.length,\n    stored_documents: storedItems.length || prepared.length\n  }\n}];"
+      },
+      "id": "df8a22e3-653a-4ab2-8175-0f7c7bd66c1a",
+      "name": "Artifact Memory Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json || {};\nconst updates = Array.isArray(data.jira_update_plan) ? data.jira_update_plan : [];\nconst shouldApply = data.apply_jira_updates === true;\n\nif (!shouldApply || updates.length === 0) {\n  return [{\n    json: {\n      skip_update: true,\n      reason: shouldApply ? 'No Jira update operations were proposed.' : 'Apply Jira Updates was not selected.',\n      proposed_updates: updates.length\n    }\n  }];\n}\n\nconst toAdfParagraphs = (text) => String(text || '')\n  .split(/\\n+/)\n  .map(line => line.trim())\n  .filter(Boolean)\n  .map(line => ({ type: 'paragraph', content: [{ type: 'text', text: line }] }));\n\nreturn updates\n  .filter(update => update && update.operation === 'update' && update.issue_key)\n  .map(update => {\n    const fields = {};\n    if (update.summary) fields.summary = update.summary;\n    if (update.description) fields.description = { type: 'doc', version: 1, content: toAdfParagraphs(update.description) };\n    if (update.priority) fields.priority = { name: update.priority };\n\n    if (Object.keys(fields).length === 0) {\n      fields.description = { type: 'doc', version: 1, content: toAdfParagraphs('Grooming note: ' + (update.reason || 'Backlog item reviewed.')) };\n    }\n\n    return {\n      json: {\n        issue_key: update.issue_key,\n        jira_base_url: data.jira_base_url,\n        reason: update.reason || '',\n        request_body: { fields }\n      }\n    };\n  });"
+      },
+      "id": "d5f04b10-8f31-4439-8386-0b24394d73b2",
+      "name": "Prepare Jira Update Requests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "f3a826e3-55a9-458b-b714-ba030941342b",
+              "leftValue": "={{ $json.skip_update === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "88a3cb4a-ab69-4bb2-9595-f758f1f740f5",
+      "name": "Has Jira Updates?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1616,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $json.jira_base_url }}/rest/api/3/issue/{{ $json.issue_key }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request_body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "0c15c76e-986e-49a5-adfe-6682400ccffe",
+      "name": "HTTP — Update Jira Issues",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1840,
+        32
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Configure your Jira HTTP Basic Auth credential in n8n"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('MoSCoW Validator').first().json || {};\nconst memory = $('Artifact Memory Summary').first().json || {};\nlet jiraUpdatesApplied = 0;\nlet jiraUpdatesSkipped = false;\nlet jiraUpdateDetails = [];\n\nconst inputs = $input.all();\nfor (const item of inputs) {\n  if (item.json?.skip_update) {\n    jiraUpdatesSkipped = true;\n    jiraUpdateDetails.push({ skipped: true, reason: item.json.reason, proposed_updates: item.json.proposed_updates });\n  } else {\n    jiraUpdatesApplied += 1;\n    jiraUpdateDetails.push({ statusCode: item.json.statusCode || item.json.body?.statusCode || 204, body: item.json.body || {} });\n  }\n}\n\nconst duplicateResolutionPlan = parsed.duplicate_resolution_plan || parsed.grooming_result?.duplicate_resolution_plan || [];\nconst duplicateIssueKeys = parsed.duplicate_issue_keys || duplicateResolutionPlan.flatMap(item => item.duplicate_issue_keys || []);\n\nreturn [{ json: { status: 'SUCCESS', grooming_summary: parsed.grooming_result?.grooming_summary || '', jira_issues_loaded: parsed.jira_issues_count || 0, artifact_collection: memory.artifact_collection || 'thesis_backlog_artifacts', artifact_documents_stored: memory.stored_documents || 0, jira_updates_applied: jiraUpdatesApplied, jira_updates_skipped: jiraUpdatesSkipped, jira_update_details: jiraUpdateDetails, moscow_validation: parsed.moscow_validation || null, jira_update_plan: parsed.jira_update_plan || [], new_issue_suggestions: parsed.grooming_result?.new_issue_suggestions || [], duplicate_candidates: parsed.duplicate_candidates || parsed.grooming_result?.duplicate_candidates || [], duplicate_resolution_plan: duplicateResolutionPlan, duplicate_issue_keys: duplicateIssueKeys, duplicates_detected: duplicateIssueKeys.length, open_questions: parsed.grooming_result?.open_questions || [], groomed_backlog: parsed.groomed_backlog || { epics: [] } } }];"
+      },
+      "id": "f01b3c7d-6913-4876-9a9f-b4835a789c1d",
+      "name": "Grooming Sync Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2064,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/thesis_backlog_artifacts/points/delete?wait=true",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filter: { must: [] } }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "clear-artifact-memory-http",
+      "name": "HTTP — Clear Artifact Memory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        432,
+        128
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json || {};\nconst backlog = data.groomed_backlog || { epics: [] };\nconst issues = [];\nconst allowed = new Map([\n  ['must', 'Must'],\n  ['should', 'Should'],\n  ['could', 'Could'],\n  ['wont', \"Won't\"],\n  ['will not', \"Won't\"],\n  [\"won't\", \"Won't\"]\n]);\n\nconst normalizePriority = (value) => {\n  const raw = String(value || '').trim().toLowerCase().replace(/[’']/g, \"'\");\n  return allowed.get(raw.replace(/'/g, '')) || allowed.get(raw) || null;\n};\n\nconst storyRefs = [];\nfor (const epic of backlog.epics || []) {\n  for (const story of epic.user_stories || []) {\n    const storyId = story.story_id || story.jira_key || '(missing story id)';\n    const normalizedPriority = normalizePriority(story.priority);\n    if (normalizedPriority) story.priority = normalizedPriority;\n\n    storyRefs.push({ epic, story, storyId, priority: normalizedPriority });\n\n    if (!normalizedPriority) {\n      issues.push({\n        severity: 'error',\n        story_id: storyId,\n        rule: 'moscow_priority_required',\n        message: 'Every groomed story must have a MoSCoW priority: Must, Should, Could, or Won\\'t.'\n      });\n    }\n\n    if (!story.traceability && !story.jira_key) {\n      issues.push({\n        severity: 'error',\n        story_id: storyId,\n        rule: 'traceability_required_for_priority',\n        message: 'MoSCoW priority must be traceable to a Jira key or source requirement.'\n      });\n    }\n\n    const criteria = Array.isArray(story.acceptance_criteria) ? story.acceptance_criteria : [];\n    if ((normalizedPriority === 'Must' || normalizedPriority === 'Should') && criteria.length === 0) {\n      issues.push({\n        severity: 'error',\n        story_id: storyId,\n        rule: 'high_priority_story_must_be_testable',\n        message: 'Must and Should stories need at least one Given/When/Then acceptance criterion before storage or Jira update.'\n      });\n    }\n\n    if (normalizedPriority === 'Must' && story.open_questions && story.open_questions.length > 6) {\n      issues.push({\n        severity: 'warning',\n        story_id: storyId,\n        rule: 'must_story_has_many_open_questions',\n        message: 'A Must story has many open questions; consider downgrading to Should or splitting unresolved scope.'\n      });\n    }\n  }\n}\n\nif (storyRefs.length === 0) {\n  issues.push({\n    severity: 'error',\n    story_id: null,\n    rule: 'backlog_has_no_stories',\n    message: 'The groomed backlog must contain at least one story before artifact memory is overwritten.'\n  });\n}\n\nconst priorityCounts = storyRefs.reduce((acc, ref) => {\n  if (ref.priority) acc[ref.priority] = (acc[ref.priority] || 0) + 1;\n  return acc;\n}, {});\n\nif (storyRefs.length >= 4 && priorityCounts.Must === storyRefs.length) {\n  issues.push({\n    severity: 'error',\n    story_id: null,\n    rule: 'everything_is_must',\n    message: 'MoSCoW validation failed because every story is marked Must. Re-rank lower criticality work as Should or Could unless Jira/source text explicitly makes all items mandatory.'\n  });\n}\n\nif (storyRefs.length > 0 && !priorityCounts.Must && !priorityCounts.Should) {\n  issues.push({\n    severity: 'error',\n    story_id: null,\n    rule: 'no_delivery_priority',\n    message: 'At least one story should be ranked Must or Should so the groomed backlog has a clear delivery focus.'\n  });\n}\n\nconst errorCount = issues.filter((issue) => issue.severity === 'error').length;\nconst retryCount = Number(data.moscow_retry_count || 0);\nconst maxRetries = Number(data.moscow_max_retries || 2);\n\nreturn [{\n  json: {\n    ...data,\n    groomed_backlog: backlog,\n    moscow_validation: {\n      overall_pass: errorCount === 0,\n      score: storyRefs.length ? String(storyRefs.length - errorCount) + ' / ' + storyRefs.length : '0 / 0',\n      priority_counts: priorityCounts,\n      issues,\n      summary: errorCount === 0\n        ? 'MoSCoW validation passed. Priorities are present, traceable, and safe to store or update.'\n        : 'MoSCoW validation found blocking prioritization issues.'\n    },\n    moscow_validation_passed: errorCount === 0,\n    moscow_retry_count: retryCount,\n    moscow_max_retries: maxRetries\n  }\n}];"
+      },
+      "id": "moscow-validator",
+      "name": "MoSCoW Validator",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "moscow-pass",
+              "leftValue": "={{ $json.moscow_validation_passed === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "moscow-pass-check",
+      "name": "MoSCoW Pass?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        432,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "moscow-retry",
+              "leftValue": "={{ ($json.moscow_retry_count || 0) < ($json.moscow_max_retries || 2) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "moscow-retry-check",
+      "name": "MoSCoW Retry?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        656,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json || {};\nconst retryCount = Number(data.moscow_retry_count || 0) + 1;\nconst maxRetries = Number(data.moscow_max_retries || 2);\nconst validation = data.moscow_validation || {};\nconst previousResult = data.grooming_result || {};\n\nconst issueLines = (validation.issues || []).map((issue, index) => {\n  const target = issue.story_id ? 'Story ' + issue.story_id : 'Backlog';\n  return String(index + 1) + '. [' + issue.severity + '] ' + target + ' - ' + issue.message;\n}).join('\\n');\n\nconst groomingPrompt = [\n  'The previous groomed backlog failed MoSCoW validation.',\n  'Retry attempt: ' + retryCount + ' of ' + maxRetries + '.',\n  '',\n  'Validation summary: ' + (validation.summary || 'MoSCoW validation failed.'),\n  '',\n  'Blocking issues:',\n  issueLines || 'No issue details were provided.',\n  '',\n  'Fix the complete grooming result below. Keep all facts grounded in Jira text and matching artifact memory.',\n  'MoSCoW rules:',\n  '- Every story priority must be exactly Must, Should, Could, or Won\\'t.',\n  '- Must and Should stories must have traceability and at least one observable Given/When/Then acceptance criterion.',\n  '- Do not mark every story Must unless the Jira/source text explicitly requires that.',\n  '- Lower uncertain or optional work to Should or Could, and move missing facts into open_questions.',\n  '',\n  'Original Jira issues:',\n  JSON.stringify(data.jira_issues || [], null, 2),\n  '',\n  'Previous grooming result to correct:',\n  JSON.stringify(previousResult, null, 2),\n  '',\n  'Return ONLY valid JSON matching the grooming schema. Do not include markdown.'\n].join('\\n');\n\nreturn [{\n  json: {\n    ...data,\n    grooming_prompt: groomingPrompt,\n    moscow_retry_count: retryCount,\n    moscow_max_retries: maxRetries\n  }\n}];"
+      },
+      "id": "moscow-feedback-builder",
+      "name": "MoSCoW Feedback Builder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json || {};\nconst validation = data.moscow_validation || {};\nconst duplicateResolutionPlan = data.duplicate_resolution_plan || data.grooming_result?.duplicate_resolution_plan || [];\nconst duplicateIssueKeys = data.duplicate_issue_keys || duplicateResolutionPlan.flatMap(item => item.duplicate_issue_keys || []);\n\nreturn [{ json: { status: 'FAILED_MOSCOW_VALIDATION', grooming_summary: data.grooming_result?.grooming_summary || '', jira_issues_loaded: data.jira_issues_count || 0, artifact_collection: 'thesis_backlog_artifacts', artifact_documents_stored: 0, jira_updates_applied: 0, jira_updates_skipped: true, jira_update_details: [{ skipped: true, reason: 'MoSCoW validation failed after retry limit. Artifact memory and Jira were not changed.', proposed_updates: Array.isArray(data.jira_update_plan) ? data.jira_update_plan.length : 0 }], moscow_validation: validation, jira_update_plan: data.jira_update_plan || [], new_issue_suggestions: data.grooming_result?.new_issue_suggestions || [], duplicate_candidates: data.duplicate_candidates || data.grooming_result?.duplicate_candidates || [], duplicate_resolution_plan: duplicateResolutionPlan, duplicate_issue_keys: duplicateIssueKeys, duplicates_detected: duplicateIssueKeys.length, open_questions: data.grooming_result?.open_questions || [], groomed_backlog: data.groomed_backlog || { epics: [] } } }];"
+      },
+      "id": "moscow-validation-failed-summary",
+      "name": "MoSCoW Validation Failed Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        384
+      ]
+    }
+  ],
+  "connections": {
+    "Form Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Jira Search Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Jira Search Request": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Fetch Jira Backlog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP — Fetch Jira Backlog": {
+      "main": [
+        [
+          {
+            "node": "Prepare Grooming Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Grooming Input": {
+      "main": [
+        [
+          {
+            "node": "Grooming Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-5.4 nano Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Grooming Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant — Retrieve Artifact Memory": {
+      "ai_tool": [
+        [
+          {
+            "node": "Grooming Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings for Retrieval": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant — Retrieve Artifact Memory",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Grooming Agent": {
+      "main": [
+        [
+          {
+            "node": "Parse Grooming Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Grooming Result": {
+      "main": [
+        [
+          {
+            "node": "MoSCoW Validator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Artifact Memory Documents": {
+      "main": [
+        [
+          {
+            "node": "Qdrant — Store Groomed Artifacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant — Store Groomed Artifacts": {
+      "main": [
+        [
+          {
+            "node": "Artifact Memory Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Artifact Data Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Qdrant — Store Groomed Artifacts",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Artifact Text Splitter": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Artifact Data Loader",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings for Artifact Storage": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant — Store Groomed Artifacts",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Artifact Memory Summary": {
+      "main": [
+        [
+          {
+            "node": "Prepare Jira Update Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Jira Update Requests": {
+      "main": [
+        [
+          {
+            "node": "Has Jira Updates?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Jira Updates?": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Update Jira Issues",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Grooming Sync Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP — Update Jira Issues": {
+      "main": [
+        [
+          {
+            "node": "Grooming Sync Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Grooming Sync Summary": {},
+    "HTTP — Clear Artifact Memory": {
+      "main": [
+        [
+          {
+            "node": "Prepare Artifact Memory Documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MoSCoW Validator": {
+      "main": [
+        [
+          {
+            "node": "MoSCoW Pass?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MoSCoW Pass?": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Clear Artifact Memory",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "MoSCoW Retry?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MoSCoW Retry?": {
+      "main": [
+        [
+          {
+            "node": "MoSCoW Feedback Builder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "MoSCoW Validation Failed Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MoSCoW Feedback Builder": {
+      "main": [
+        [
+          {
+            "node": "Grooming Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {},
+  "versionId": "d08138c1-7a7a-4301-83f7-08b0e5ffd5bb",
+  "triggerCount": 0,
+  "tags": [],
+  "active": false,
+  "id": "lmHFMy9uYRIbXeJL1gDh"
+}
